@@ -442,7 +442,9 @@ await email.sendTemplate('Win-back', customers, values, { track: true, mtId1: co
 - **A workflow waiting on a mail:** `resumeKey` (a wait step's
   `{resumeKey}`) is woken once, by the first real click — or open, with
   `waitFor: 'open'` — through `tracking({ resume })`, with
-  `{ opened, clicked, url?, at }`.
+  `{ opened, clicked, url?, at }`. A wake that fails is given back and tried
+  again on the next real event (the step may not have parked yet,
+  `RESUME_KEY_NOT_READY`) — except a key that is gone (`RESUME_KEY_INVALID`).
 - **Without `publicUrl`** a tracked send is refused before anything is
   recorded: a link that goes nowhere is worse than none.
 - Kept in the store's database: `email_sends` (one row per copy: first real

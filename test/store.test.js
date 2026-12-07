@@ -184,6 +184,34 @@ test('opens and clicks: people counted, scanners and Apple Mail kept apart, the 
   assert.equal((await get('/email/c/not-a-code-at-all-really/0')).status, 404);
 });
 
+test('a wake the run was not ready for is tried again on the next click; a gone key is not', async function(t) {
+  if (skip) return t.skip(skip);
+  var answers = [Object.assign(new Error('not parked yet'), { code: 'RESUME_KEY_NOT_READY' }), null];
+  var calls = 0;
+  email.tracking({ resume: function() { calls++; var a = answers.shift(); if (a) throw a; } });
+  var origError = console.error; console.error = function() {};
+  try {
+    var r = await email.sendTemplate('Win-back', ['dee@example.com'], { firstName: 'D', shopLink: 'https://shop.example' }, { track: true, mtId1: 'acme', resumeKey: 'run-key-2' });
+    var code = r.codes['dee@example.com'];
+    await aged(code);
+    await get('/email/c/' + code + '/0');
+    assert.equal((await sendRow(code)).resumedAt, null, 'given back');
+    await get('/email/c/' + code + '/0');
+    assert.ok((await sendRow(code)).resumedAt, 'woken the second time');
+    await get('/email/c/' + code + '/0');
+    assert.equal(calls, 2, 'and not again');
+
+    email.tracking({ resume: function() { calls++; throw Object.assign(new Error('gone'), { code: 'RESUME_KEY_INVALID' }); } });
+    var r2 = await email.sendTemplate('Win-back', ['eve@example.com'], { firstName: 'E', shopLink: 'https://shop.example' }, { track: true, mtId1: 'acme', resumeKey: 'run-key-3' });
+    await aged(r2.codes['eve@example.com']);
+    await get('/email/c/' + r2.codes['eve@example.com'] + '/0');
+    assert.ok((await sendRow(r2.codes['eve@example.com'])).resumedAt, 'a gone key stays used');
+  } finally {
+    console.error = origError;
+    email.tracking({ resume: function(key, output) { woken.push({ key: key, output: output }); } });
+  }
+});
+
 test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
   if (skip) return t.skip(skip);
   var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'bo@example.com' }).first()).code;
@@ -240,5 +268,5 @@ test('the template routes: save a design, list it, and its totals', async functi
   var one = await (await fetch(base + '/email-templates/Acme%20mail', { headers: { 'x-company-id': 'acme' } })).json();
   assert.equal(one.dataArray[0].document.kind, 'xeplr-email');
   var totals = await (await fetch(base + '/email-templates/Win-back/sends', { headers: { 'x-company-id': 'acme' } })).json();
-  assert.deepEqual(totals.dataArray[0], { sent: 3, opened: 1, clicked: 1, unsubscribed: 1 });
+  assert.deepEqual(totals.dataArray[0], { sent: 5, opened: 3, clicked: 3, unsubscribed: 1 });
 });
