@@ -1,6 +1,7 @@
 var { BaseModel } = require('@xeplr/db');
 
-// TENANT COLUMNS, RESOLVED BY HAND — see migrations/0002_templates_tenancy.sql.
+// TENANT COLUMNS, RESOLVED BY HAND — see migrations/0002_templates_tenancy.sql
+// (which also added `document`, the designed email a template may be).
 //
 // `multiTenant` stays false on purpose even though mtId1 now exists: BaseModel's
 // automatic filter would return NOTHING for the sends described below, which is
@@ -39,8 +40,11 @@ class EmailTemplate extends BaseModel {
         text: { type: ['string', 'null'] },
         // [{ name, description, required }]
         variables: { type: ['array', 'null'] },
-        // Null = platform: usable by every tenant, owned by none.
+        // '*' = the product's own: usable by every company, owned by none.
         mtId1: { type: ['string', 'null'], maxLength: 25 },
+        mtId2: { type: ['string', 'null'], maxLength: 25 },
+        // The xeplr-email document it was designed as; null for hand-written HTML.
+        document: { type: ['object', 'null'] },
         isActive: { type: 'boolean' },
         recordCreatedDate: { type: ['string', 'null'] },
         recordModifiedDate: { type: ['string', 'null'] },

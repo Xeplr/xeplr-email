@@ -1,0 +1,244 @@
+// The template store and tracking, against a real Postgres and a real SMTP
+// conversation: designed templates, tenancy, each recipient's copy, the public
+// tracking addresses over HTTP, unsubscribing, and waking a waiting run.
+// Skipped, out loud, when there is no Postgres.
+
+var { test, before, after } = require('node:test');
+var assert = require('node:assert/strict');
+var net = require('node:net');
+var os = require('node:os');
+var crypto = require('node:crypto');
+var express = require('express');
+var knexLib = require('knex');
+var { encrypt } = require('@xeplr/utils/isomorphic/crypto');
+
+var DB = 'xeplr_email_test_' + process.pid;
+var email, admin, smtp, server, base, skip = null;
+var woken = [];
+
+// An SMTP server that keeps each message whole.
+function smtpServer() {
+  var messages = [];
+  return new Promise(function(resolve) {
+    var srv = net.createServer(function(socket) {
+      var inData = false, buf = '';
+      socket.write('220 test ESMTP\r\n');
+      socket.on('data', function(chunk) {
+        buf += String(chunk);
+        var i;
+        while ((i = buf.indexOf('\r\n')) !== -1) {
+          var line = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (inData) { if (line === '.') { inData = false; socket.write('250 queued\r\n'); } else messages[messages.length - 1] += line + '\n'; continue; }
+          if (/^(EHLO|HELO)/i.test(line)) socket.write('250-test\r\n250 OK\r\n');
+          else if (/^DATA/i.test(line)) { inData = true; messages.push(''); socket.write('354 go on\r\n'); }
+          else if (/^QUIT/i.test(line)) { socket.write('221 bye\r\n'); socket.end(); }
+          else socket.write('250 OK\r\n');
+        }
+      });
+    });
+    srv.listen(0, '127.0.0.1', function() { resolve({ server: srv, messages: messages }); });
+  });
+}
+
+// The quoted-printable body of a captured message, joined back into lines.
+function bodyOf(msg) {
+  return msg.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/g, function(m, h) { return String.fromCharCode(parseInt(h, 16)); });
+}
+
+function designedEmail(withUnsubscribe) {
+  var blocks = [
+    { id: 'b1', type: 'heading', props: { text: 'Hello {{firstName}}', level: 1 } },
+    { id: 'b2', type: 'text', props: { text: 'Here is **10% off**. Write to [us](mailto:shop@example.com).' } },
+    { id: 'b3', type: 'button', props: { label: 'Back to the shop', href: '{{shopLink}}' } }
+  ];
+  if (withUnsubscribe) blocks.push({ id: 'b4', type: 'text', props: { text: '[Unsubscribe]({{unsubscribeLink}})' } });
+  return { kind: 'xeplr-email', version: 1, id: 'winback', name: 'Win-back', subject: 'We miss you, {{firstName}}', blocks: blocks };
+}
+
+before(async function() {
+  admin = knexLib({ client: 'pg', connection: { database: 'postgres' } });
+  try { await admin.raw('SELECT 1'); } catch (err) { skip = 'no Postgres available (' + err.message + ')'; return; }
+  await admin.raw('DROP DATABASE IF EXISTS ??', [DB]);
+  process.env.ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+  var login = await encrypt(JSON.stringify({ host: 'localhost', port: 5432, user: os.userInfo().username, password: '' }), process.env.ENCRYPTION_KEY);
+  smtp = await smtpServer();
+  email = require('..');
+  email.init({ provider: 'smtp', smtp: { host: '127.0.0.1', port: smtp.server.address().port, secure: false, ignoreTLS: true, from: 'shop@example.com' } });
+  var origLog = console.log; console.log = function() {};
+  try { await email.initTemplates({ connection: login, name: DB }); } finally { console.log = origLog; }
+
+  var app = express();
+  app.use(express.json());
+  app.use(email.trackingRouter());
+  app.use(email.templatesRouter({ owner: function(req) { return { mtId1: req.headers['x-company-id'] } } }));
+  await new Promise(function(r) { server = app.listen(0, '127.0.0.1', r); });
+  base = 'http://127.0.0.1:' + server.address().port;
+  email.tracking({ publicUrl: base, resume: function(key, output) { woken.push({ key: key, output: output }); } });
+});
+
+after(async function() {
+  if (server) server.close();
+  if (smtp) smtp.server.close();
+  if (!skip) {
+    await require('../lib/db').close();
+    await admin.raw('DROP DATABASE IF EXISTS ?? WITH (FORCE)', [DB]);
+  }
+  if (admin) await admin.destroy();
+});
+
+var BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+function get(path, ua, method) { return fetch(base + path, { method: method || 'GET', redirect: 'manual', headers: { 'user-agent': ua || BROWSER } }); }
+async function sendRow(code) { return require('../lib/db').model().knex()('email_sends').where({ code: code }).first(); }
+async function aged(code) { await require('../lib/db').model().knex()('email_sends').where({ code: code }).update({ sentAt: new Date(Date.now() - 60000).toISOString() }); }
+
+test('the store binds only its own model: the host\'s models keep their own database', async function(t) {
+  if (skip) return t.skip(skip);
+  var { Model } = require('objection');
+  var EmailTemplate = require('../models/EmailTemplate');
+  assert.ok(EmailTemplate.knex(), 'the template model has the store');
+  var hostModel = class extends Model { static get tableName() { return 'things'; } };
+  assert.throws(function() { hostModel.knex().client; }, 'a host model was not handed the email database');
+});
+
+test('a fresh store has the tenancy columns, and a company\'s own template wins over the product\'s', async function(t) {
+  if (skip) return t.skip(skip);
+  await require('../lib/templates').save({ name: 'Welcome', subject: 'Welcome', html: '<p>Hi {{name}}</p>' });
+  await require('../lib/templates').save({ name: 'Welcome', subject: 'Welcome to Acme', html: '<p>Hi {{name}}</p>', mtId1: 'acme' });
+  assert.equal((await email.renderTemplate('Welcome', { name: 'Ann' }, { mtId1: 'acme' })).subject, 'Welcome to Acme');
+  assert.equal((await email.renderTemplate('Welcome', { name: 'Ann' }, { mtId1: 'other' })).subject, 'Welcome');
+  assert.equal((await email.renderTemplate('Welcome', { name: 'Ann' })).subject, 'Welcome');
+});
+
+test('a designed template: saved from its document, checked by the designer\'s rules', async function(t) {
+  if (skip) return t.skip(skip);
+  var saved = await require('../lib/templates').save({ name: 'Win-back', document: designedEmail(true) });
+  var row = await require('../lib/templates').get('Win-back');
+  assert.equal(row.subject, 'We miss you, {{firstName}}');
+  assert.match(row.html, /<table role="presentation"/);
+  assert.deepEqual(row.variables.map(function(v) { return v.name; }), ['firstName', 'shopLink']);
+  assert.deepEqual(saved.warnings, []);
+  var bad = designedEmail(true); bad.blocks[2].props.href = 'javascript:alert(1)';
+  await assert.rejects(require('../lib/templates').save({ name: 'Bad', document: bad }), function(e) { return e.code === 'EMAIL_TEMPLATE_INVALID' && e.errors.length > 0; });
+  var hand = await require('../lib/templates').save({ name: 'Flex', subject: 's', html: '<div style="display:flex">x</div>' });
+  assert.ok(hand.warnings.length > 0, 'hand-written HTML gets advice');
+});
+
+test('a designed template\'s values are text, and a link value must be a link', async function(t) {
+  if (skip) return t.skip(skip);
+  var out = await email.renderTemplate('Win-back', { firstName: '<img src=x onerror=alert(1)>', shopLink: 'https://shop.example' }, { strict: false });
+  assert.ok(out.html.includes('Hello &lt;img src=x onerror=alert(1)&gt;') && !out.html.includes('<img src=x'));
+  assert.ok(out.html.includes('href="https://example.invalid/unsubscribe"'), 'a preview shows a stand-in unsubscribe link');
+  await assert.rejects(email.renderTemplate('Win-back', { firstName: 'Ann', shopLink: 'javascript:alert(1)' }, { strict: false }), /cannot go in an email/);
+  await assert.rejects(email.renderTemplate('Win-back', { firstName: 'Ann' }), /missing required variable\(s\): shopLink/);
+  await assert.rejects(email.renderTemplate('Win-back', { firstName: 'Ann', shopLink: 'https://s.example' }), function(e) { return e.code === 'EMAIL_UNSUBSCRIBE_NEEDS_SEND'; });
+});
+
+test('tracked marketing: one copy each, links counted, a picture for opens, one-click unsubscribe', async function(t) {
+  if (skip) return t.skip(skip);
+  var r = await email.sendTemplate('Win-back', ['ann@example.com', 'bo@example.com'], { firstName: 'Ann', shopLink: 'https://shop.example/?a=1&b=2' }, { track: true, marketing: true, mtId1: 'acme', resumeKey: 'run-key-1' });
+  assert.deepEqual(r.sent, ['ann@example.com', 'bo@example.com']);
+  assert.equal(smtp.messages.length, 2);
+  var ann = bodyOf(smtp.messages[0]);
+  var code = r.codes['ann@example.com'];
+  assert.match(ann, new RegExp('href="' + base + '/email/c/' + code + '/0"'), 'the button is counted');
+  assert.ok(ann.includes('href="mailto:shop@example.com"'), 'a mailto: link goes as it is');
+  assert.ok(ann.includes('href="' + base + '/email/u/' + code + '"'), 'the unsubscribe link is this copy\'s, not counted');
+  assert.ok(ann.includes('src="' + base + '/email/o/' + code + '"'), 'the picture for opens');
+  var headers = smtp.messages[0].split('\n\n')[0].replace(/\n[ \t]+/g, ' ');   // unfolded, as a mail app reads them
+  assert.ok(headers.includes('\nList-Unsubscribe: <' + base + '/email/u/' + code + '>') || headers.startsWith('List-Unsubscribe: <' + base + '/email/u/' + code + '>'));
+  assert.match(smtp.messages[0], /^List-Unsubscribe-Post: List-Unsubscribe=One-Click$/m);
+  assert.match(smtp.messages[0], /Content-Type: text\/plain/);
+  assert.notEqual(r.codes['bo@example.com'], code, 'each copy its own code');
+});
+
+test('opens and clicks: people counted, scanners and Apple Mail kept apart, the waiting run woken once', async function(t) {
+  if (skip) return t.skip(skip);
+  var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'ann@example.com' }).first()).code;
+
+  var px = await get('/email/o/' + code, 'Mozilla/5.0');
+  assert.equal(px.headers.get('content-type'), 'image/gif');
+  assert.equal((await sendRow(code)).openedAt, null, 'Apple Mail loading every picture is not an open');
+
+  var early = await get('/email/c/' + code + '/0');
+  assert.equal(early.status, 302);
+  assert.equal((await sendRow(code)).clickedAt, null, 'a click seconds after sending is a scanner');
+  assert.equal((await get('/email/c/' + code + '/0', 'Mozilla/5.0 (compatible; Barracuda link scan)')).status, 302);
+
+  await aged(code);
+  await get('/email/o/' + code);
+  assert.ok((await sendRow(code)).openedAt, 'a person opening it');
+  assert.equal(woken.length, 0, 'the run waits for a click, not an open');
+
+  var click = await get('/email/c/' + code + '/0');
+  assert.equal(click.status, 302);
+  assert.equal(click.headers.get('location'), 'https://shop.example/?a=1&b=2');
+  assert.ok((await sendRow(code)).clickedAt);
+  await get('/email/c/' + code + '/0');
+  assert.equal(woken.length, 1, 'woken once');
+  assert.deepEqual([woken[0].key, woken[0].output.clicked, woken[0].output.url], ['run-key-1', true, 'https://shop.example/?a=1&b=2']);
+
+  var st = await email.trackingStatus(code);
+  assert.ok(st.opened && st.clicked && !st.unsubscribed);
+  assert.deepEqual(st.automatic, { opens: 1, clicks: 2 });
+  assert.equal((await get('/email/c/' + code + '/9')).status, 404, 'a link it never had');
+  assert.equal((await get('/email/c/not-a-code-at-all-really/0')).status, 404);
+});
+
+test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
+  if (skip) return t.skip(skip);
+  var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'bo@example.com' }).first()).code;
+  var page = await get('/email/u/' + code);
+  assert.match(await page.text(), /Unsubscribe\?[\s\S]*<form method="post">/);
+  assert.equal((await sendRow(code)).unsubscribedAt, null, 'opening the page unsubscribes no one');
+
+  var oneClick = await fetch(base + '/email/u/' + code, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'List-Unsubscribe=One-Click' });
+  assert.equal(oneClick.status, 200);
+  assert.match(await oneClick.text(), /You are unsubscribed/);
+  assert.ok((await sendRow(code)).unsubscribedAt);
+
+  var before = smtp.messages.length;
+  var r = await email.sendTemplate('Win-back', ['bo@example.com', 'cy@example.com'], { firstName: 'X', shopLink: 'https://shop.example' }, { marketing: true, mtId1: 'acme' });
+  assert.deepEqual(r.sent, ['cy@example.com']);
+  assert.deepEqual(r.skipped, [{ to: 'bo@example.com', reason: 'unsubscribed' }]);
+  assert.equal(smtp.messages.length, before + 1);
+  var unasked = await email.sendTemplate('Win-back', ['bo@example.com'], { firstName: 'X', shopLink: 'https://shop.example' }, { mtId1: 'acme' });
+  assert.deepEqual(unasked.skipped, [{ to: 'bo@example.com', reason: 'unsubscribed' }], 'a design with an unsubscribe link is marketing even when not said');
+  var other = await email.sendTemplate('Win-back', ['bo@example.com'], { firstName: 'X', shopLink: 'https://shop.example' }, { marketing: true, mtId1: 'another-company' });
+  assert.deepEqual(other.sent, ['bo@example.com'], 'unsubscribed from acme\'s marketing only');
+});
+
+test('refused before anything is sent: marketing without an unsubscribe link, tracking hand-written HTML, no public address', async function(t) {
+  if (skip) return t.skip(skip);
+  await require('../lib/templates').save({ name: 'No-unsub', document: designedEmail(false) });
+  var before = smtp.messages.length;
+  await assert.rejects(email.sendTemplate('No-unsub', ['a@example.com'], { firstName: 'A', shopLink: 'https://s.example' }, { marketing: true }), /no \{\{unsubscribeLink\}\}/);
+  await assert.rejects(email.sendTemplate('Welcome', ['a@example.com'], { name: 'A' }, { track: true }), /hand-written HTML/);
+  email.tracking({ publicUrl: '' });
+  try {
+    await assert.rejects(email.sendTemplate('No-unsub', ['a@example.com'], { firstName: 'A', shopLink: 'https://s.example' }, { track: true }), /no public address/);
+  } finally { email.tracking({ publicUrl: base }); }
+  assert.equal(smtp.messages.length, before);
+  var plain = await email.sendTemplate('No-unsub', ['a@example.com', 'b@example.com'], { firstName: 'A', shopLink: 'https://s.example' });
+  assert.equal(smtp.messages.length, before + 1, 'untracked: one message for everyone, as before');
+  assert.doesNotMatch(bodyOf(smtp.messages[before]), /\/email\/(o|c)\//);
+  assert.deepEqual(plain.codes, {});
+});
+
+test('the template routes: save a design, list it, and its totals', async function(t) {
+  if (skip) return t.skip(skip);
+  var res = await fetch(base + '/email-templates/save', { method: 'POST', headers: { 'content-type': 'application/json', 'x-company-id': 'acme' }, body: JSON.stringify({ name: 'Acme mail', document: designedEmail(true) }) });
+  var body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.deepEqual(body.warnings, []);
+  var bad = designedEmail(true); bad.subject = '';
+  var refused = await fetch(base + '/email-templates/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Bad', document: bad }) });
+  assert.equal(refused.status, 400);
+  assert.ok((await refused.json()).errors.some(function(e) { return e.path === 'subject'; }));
+  var list = await (await fetch(base + '/email-templates', { headers: { 'x-company-id': 'acme' } })).json();
+  var mine = list.dataArray.find(function(x) { return x.name === 'Acme mail'; });
+  assert.ok(mine && mine.designed);
+  var one = await (await fetch(base + '/email-templates/Acme%20mail', { headers: { 'x-company-id': 'acme' } })).json();
+  assert.equal(one.dataArray[0].document.kind, 'xeplr-email');
+  var totals = await (await fetch(base + '/email-templates/Win-back/sends', { headers: { 'x-company-id': 'acme' } })).json();
+  assert.deepEqual(totals.dataArray[0], { sent: 3, opened: 1, clicked: 1, unsubscribed: 1 });
+});

@@ -44,7 +44,7 @@ Depends on `@xeplr/utils`, `@xeplr/base-apis` and `@xeplr/db`. The provider SDK 
 |---|---|
 | `init(config)` | Configure the provider (when `config.provider` is set), the optional queue, and the health check |
 | `configureFromEnv()` | Build the config from the environment and run it through `init`. Returns `false` (and does nothing) when `EMAIL_PROVIDER` is unset |
-| `send(to, subject, html, cc?, attachments?)` | Send now (returns the provider's promise), or enqueue when `useQueue` (returns nothing) |
+| `send(to, subject, html, cc?, attachments?, extra?)` | Send now (returns the provider's promise), or enqueue when `useQueue` (returns nothing). `extra` = `{ text, headers }` (needs `@xeplr/utils` 2.2) |
 | `isHealthy()` | `true` once the startup test mail succeeded |
 | `getAllowRules()` | the compiled body rules `/internal/send` checks, or `null` when off |
 | `controlling` | `compileRules(allow)`, `check(body, rules)`, `fromEnv()` — the same checks, for use in-process |
@@ -53,9 +53,13 @@ Depends on `@xeplr/utils`, `@xeplr/base-apis` and `@xeplr/db`. The provider SDK 
 | `requiredEnv` | Getter: `['EMAIL_PROVIDER', …the provider's required vars]`, read when accessed |
 | `templatesRequiredEnv` | `['EMAIL_DB_NAME']` |
 | `initTemplates(config?)` | Create, migrate and connect the template store. Returns the templates module |
-| `templatesRouter({ auth })` | Express router for template CRUD and preview |
-| `renderTemplate(name, variables, opts?)` | `{ templateName, subject, html, text }` |
-| `sendTemplate(name, to, variables, opts?)` | Render, then `send` — `opts.cc`, `opts.attachments`, `opts.strict` |
+| `templatesRouter({ auth, owner? })` | Express router for template CRUD, preview and tracking totals |
+| `renderTemplate(name, variables, opts?)` | `{ templateName, subject, html, text, designed }` — `opts.strict`, `opts.mtId1`, `opts.mtId2` |
+| `messagesFor(name, to, variables, opts?)` | Each recipient's copy, for any sender: `{ messages: [{ to, subject, html, text, headers, code? }], skipped }` (see [Tracking](#tracking)) |
+| `sendTemplate(name, to, variables, opts?)` | `messagesFor`, then `send` each → `{ sent, skipped, codes }` — `opts.cc`, `opts.attachments`, `opts.strict`, `opts.mtId1/mtId2`, `opts.track`, `opts.marketing`, `opts.resumeKey`, `opts.waitFor` |
+| `tracking({ publicUrl, resume? })` | Turn tracking on: the address this app is reached at, and how to wake a waiting workflow run |
+| `trackingRouter()` | The public `/email/o|c|u` routes — mount **outside** the sign-in gate |
+| `trackingStatus(code)` | One copy: `{ opened, clicked, unsubscribed, automatic: { opens, clicks } }` |
 | `templatesReady()` | `true` once the store is connected |
 
 ## Sending
@@ -353,6 +357,12 @@ app.use('/api', email.templatesRouter({ auth: requireAdmin }))
 await email.sendTemplate('User Registration', ['ada@example.com'], { firstName: 'Ada', link })
 ```
 
+A template is either **designed** — made in `@xeplr/ui-factory`'s email
+designer and saved as its document — or **hand-written** HTML. Designed is
+the one to use: the HTML is made from the document when the mail goes (a
+renderer fix reaches every template), values go in as text only, and only a
+designed template can be tracked.
+
 ### The store
 
 `initTemplates({ connection?, name? })`, memoised:
@@ -365,33 +375,94 @@ await email.sendTemplate('User Registration', ['ada@example.com'], { firstName: 
 
 Why the database name has no default: **templates are app-specific.** A registration mail is one product's wording and branding; a shared `xeplr_email` would have two products overwriting each other's template of the same name. One store per app (`xeplr_bi_email`), and an app seeds its own templates from its own migrations via `XEPLR_EMAIL_MIGRATIONS`.
 
-`email_templates`: `id`, `name` (unique among active rows — a soft-deleted template never blocks its replacement), `description`, `subject` (required), `html`, `text`, `variables` (`[{ name, description, required }]`), `isActive`, audit columns.
+`email_templates`: `id`, `name`, `description`, `subject` (required), `html`, `text`, `variables` (`[{ name, description, required }]`), `document` (the designed email, or null), `mtId1` / `mtId2` (whose: `'*'` = the product's own), `isActive`, audit columns. A name is unique per owner among active rows — a company's own "Welcome" beside the product's, and a soft-deleted template never blocks its replacement.
+
+**Saving a designed template** (`document`): the designer's own rules check it (`validateEmail`, refused with `EMAIL_TEMPLATE_INVALID` and `.errors`); subject, HTML, text and `variables` are made from it (every `{{value}}` it uses, required — except `unsubscribeLink`, which a send fills). **Hand-written HTML** is kept as written, and the save answers with `warnings`: what Outlook, Gmail and the rest will draw differently (`emailWarnings`, advice only).
 
 ### Rendering
 
 - **Variables are `{{name}}`** (whitespace inside the braces allowed). Single-brace `{token}` is left alone: the workflow engine resolves `{params.x}` in a step's inputs first, and single-brace bodies would have it resolving the template's own placeholders.
 - A missing value renders as empty; an object renders as JSON.
 - **`strict` defaults to `true`**: a required declared variable that is missing, `null` or `''` throws `EMAIL_TEMPLATE_MISSING_VARS` — half-rendered mail cannot be recalled. No active template of that name throws `EMAIL_TEMPLATE_NOT_FOUND`.
-- Templates are looked up **by name**, not id — a name reads in a diff and is the same in every environment.
+- Templates are looked up **by name**, not id — a name reads in a diff and is the same in every environment — and by owner: `opts.mtId1` / `opts.mtId2` find the workspace's own, else the company's, else the product's (`'*'`). Omitted = the product's.
+- **A designed template's values are text only**: put in after the HTML is made (`fillEmail`), escaped, never read as markup. A value in a link must make an http(s), mailto: or tel: link, and in a picture an http(s) address, or the render throws `EMAIL_BAD_VALUE`. A hand-written template's values go in as they are, as before — its author decides what they may contain.
+- A designed template with `{{unsubscribeLink}}` is rendered alone only as a preview (a stand-in link); otherwise it is sent — each copy gets its own link (`EMAIL_UNSUBSCRIBE_NEEDS_SEND`).
 
 ### Routes
 
-`templatesRouter({ auth })` — `auth` is middleware run before every route. **Omitted, the routes are open**: fine locally, wrong for anything reachable, since whoever can edit a template changes what the install sends to customers.
+`templatesRouter({ auth, owner })` — `auth` is middleware run before every route. **Omitted, the routes are open**: fine locally, wrong for anything reachable, since whoever can edit a template changes what the install sends to customers. `owner(req)` → `{ mtId1, mtId2 }` says whose templates a request reads and saves (the host's tenancy); omitted, the product's own.
 
 | route | does |
 |---|---|
 | `GET /email-templates` | active templates, one per name, each with `variables` (declared ones, then `{{tokens}}` used but not declared, flagged `declared: false` so a typo shows) |
-| `GET /email-templates/:name` | one template; 404 if none |
-| `POST /email-templates/save` | `{ id?, name, subject, html?, text?, description?, variables? }` → `{ updatedIds }`; 400 without `name` and `subject` |
+| `GET /email-templates/:name` | one template (with its `document` when designed); 404 if none |
+| `POST /email-templates/save` | `{ id?, name, document? \| subject + html?, text?, description?, variables? }` → `{ updatedIds, warnings }`; 400 with `errors` when a design is refused, or without a name and a subject or document |
 | `POST /email-templates/delete` | `{ ids }` → soft delete |
 | `POST /email-templates/:name/preview` | `{ variables }` → the rendered `{ subject, html, text }`, **not sent**, with `strict: false` |
+| `GET /email-templates/:name/sends` | the owner's tracked sends of it: `{ sent, opened, clicked, unsubscribed }` — people, not events; automatic ones not counted |
+
+A host lists these in its `apis` catalog (its `migrations-auth/`), with a group per route.
+
+## Tracking
+
+Opens, clicks and unsubscribes, **for a send that asks for it** — off
+otherwise. Only designed templates: their links are known.
+
+```js
+email.tracking({ publicUrl: 'https://app.example.com',            // where this app is reached from outside
+                 resume: (key, output) => engine.resumeByKey(key, output) })   // optional: wake a waiting workflow run
+app.use(email.trackingRouter())                                    // PUBLIC: outside the sign-in gate
+
+await email.sendTemplate('Win-back', customers, values, { track: true, mtId1: companyId })
+```
+
+- **Each recipient gets their own copy**, with a code (32 random characters,
+  the only key to that copy). Its web links become
+  `<publicUrl>/email/c/<code>/<n>` — counted, then sent on to where they go
+  (mailto: and tel: go as they are) — and a 1×1 picture
+  `<publicUrl>/email/o/<code>` is added for opens.
+- **Marketing** (`marketing: true`, and always for a design with
+  `{{unsubscribeLink}}`): whoever unsubscribed from the **company's** (mtId1)
+  marketing mail in this app is skipped (`skipped: [{ to, reason }]`); each
+  copy's `{{unsubscribeLink}}` is `<publicUrl>/email/u/<code>`, and the
+  `List-Unsubscribe` + `List-Unsubscribe-Post` headers give the mail app's
+  own one-click button. A marketing send of a design with no
+  `{{unsubscribeLink}}` is refused. Service mail (a reset, an invoice) is not
+  marketing and still goes.
+- **What it cannot know:** an open is a picture loading. Apple Mail loads
+  every picture in advance, Gmail and Outlook may load none; company mail
+  filters click every link to scan it. Those are **kept and marked
+  automatic**, never counted as the person: a HEAD request, a scanner's
+  user agent, Apple's proxy (`Mozilla/5.0` and nothing more) for opens, a
+  click within 10 seconds of sending. Clicks are the trustworthy signal; a
+  click also counts as opened.
+- **Unsubscribe page:** `GET /email/u/<code>` only asks ("Unsubscribe?" and
+  a button) — scanners fetch it, so a GET unsubscribes no one. The button,
+  and the mail app's one-click, `POST` it.
+- **A workflow waiting on a mail:** `resumeKey` (a wait step's
+  `{resumeKey}`) is woken once, by the first real click — or open, with
+  `waitFor: 'open'` — through `tracking({ resume })`, with
+  `{ opened, clicked, url?, at }`.
+- **Without `publicUrl`** a tracked send is refused before anything is
+  recorded: a link that goes nowhere is worse than none.
+- Kept in the store's database: `email_sends` (one row per copy: first real
+  open/click/unsubscribe), `email_send_links`, `email_events` (every event,
+  `automatic` marked, the user agent), `email_unsubscribes`
+  (`(email, mtId1)`).
+
+| route (public) | does |
+|---|---|
+| `GET /email/o/:code` | the picture; always answers, a broken picture in someone's mail is worse than an open not counted |
+| `GET /email/c/:code/:n` | counts, then `302` to the link; `404` for a code or link it never made |
+| `GET /email/u/:code` | the "Unsubscribe?" page |
+| `POST /email/u/:code` | unsubscribes (the page's button, or one-click) |
+
+A host lists these four as public in its `apis` catalog.
 
 ### Limitations in the current code
 
-- **Call `resolveConfig('email', <encrypted login>)` from `@xeplr/db` before `initTemplates()`.** The migration step looks up a login resolved under the name `email`, and `initTemplates` does not resolve one itself, so without that call it throws `No resolved config for "EMAIL"`.
-- The store connection is opened with `bind: false`, but `EmailTemplate` is then bound with `@xeplr/db`'s `bindModels`, which sets the knex of Objection's base `Model` — every model in the process, not only `EmailTemplate`. In an app with its own models, those models then point at the template database.
-- `lib/templates.js` resolves the list, `get` and new rows by `mtId1` / `mtId2` (the tenant's own template, then the company's, then `'*'`), but this package's migration does not create those columns. Until an app migration adds them, the list, get and save routes fail; `renderTemplate` / `sendTemplate` look up by name only and work.
-- `lib/htmlSafety.js` (`sanitize`, `inspect` for Outlook-unsafe markup) is present but not exported or called by the routes.
+- `lib/htmlSafety.js` (`sanitize`) is present but not called: hand-written HTML is saved as written. Its `inspect` was replaced by `@xeplr/ui-factory`'s `emailWarnings`, which save answers with.
+- Hand-written templates fill values unescaped (as they always have); use a designed template when values come from customers.
 
 ## Environment
 
@@ -417,6 +488,8 @@ npm test
 ```
 
 Template rendering without a database: `{{token}}` substitution, single braces left alone, missing values, token discovery, undeclared variables.
+
+`test/store.test.js` — against a real Postgres (the Mac's own, no password; skipped, out loud, without one) and a real SMTP conversation: tenancy, designed templates, values as text, each recipient's copy (tracked links, the picture, one-click headers), the public routes over HTTP (scanners and Apple Mail kept apart, a waiting run woken once), unsubscribing, the routes, and that the store binds only its own model.
 
 ## License
 

@@ -44,7 +44,7 @@ function init(config = {}) {
   if (config.useQueue) {
     _queue = new Queue({
       action: async function(item) {
-        await sendEmail(item.to, item.subject, item.html, item.cc, item.attachments);
+        await sendEmail(item.to, item.subject, item.html, item.cc, item.attachments, item.extra);
       },
       autoIntervalInSeconds: config.flushIntervalInSeconds || 5,
       maxEmptyTicks: config.maxEmptyTicks || 3
@@ -94,12 +94,14 @@ function getAllowRules() {
  * @param {string} html - HTML body
  * @param {string[]} [cc] - CC recipients
  * @param {string[]} [attachments] - File paths to attach
+ * @param {object} [extra] - { text, headers }: a plain-text part and mail
+ *   headers (List-Unsubscribe…), as @xeplr/utils sendEmail takes them
  */
-function send(to, subject, html, cc, attachments) {
+function send(to, subject, html, cc, attachments, extra) {
   if (_queue) {
-    _queue.addToQueue({ to, subject, html, cc, attachments });
+    _queue.addToQueue({ to, subject, html, cc, attachments, extra });
   } else {
-    return sendEmail(to, subject, html, cc, attachments);
+    return sendEmail(to, subject, html, cc, attachments, extra);
   }
 }
 
@@ -234,12 +236,14 @@ function configureFromEnv() {
 }
 
 /**
- * Bring up the template store: connect, create `xeplr_email` if absent, run
+ * Bring up the template store: connect, create the database if absent, run
  * migrations. Call once at boot IF you want templates — sending works without
  * it, so an install that does not use templates configures nothing.
  *
  * Connection comes from the shared XEPLR_DB_CONNECTION (override with
- * EMAIL_DB_CONNECTION_INFO_ENCRYPTED). Database name is fixed at xeplr_email.
+ * EMAIL_DB_CONNECTION_INFO_ENCRYPTED). Database: config.name, else
+ * EMAIL_DB_NAME — required, no default (lib/db.js). An app may pass its own
+ * database's name: the store is a few tables, and the app is its only user.
  */
 async function initTemplates(config) {
   _templatesDb = require('./lib/db');
@@ -262,10 +266,143 @@ async function renderTemplate(name, variables, opts) {
   return _templates.render(name, variables, opts);
 }
 
-/** Send a stored template — render, then hand to the configured provider. */
+/**
+ * Each recipient's own copy of a stored template, ready to hand to any sender
+ * (this package's send(), or a step's own SMTP connection):
+ *   → { messages: [{ to, subject, html, text, headers, code? }], skipped: [{ to, reason }] }
+ *
+ * Plain (no track, no marketing): one message for all recipients, as before.
+ *
+ * @param {object} [opts]
+ * @param {boolean} [opts.track]      count opens and clicks — a designed
+ *   template only (its links are known); off unless asked for
+ * @param {boolean} [opts.marketing]  a marketing mail (always so for a design
+ *   that carries {{unsubscribeLink}}): whoever unsubscribed
+ *   from this company's marketing mail is skipped, and each copy gets its
+ *   {{unsubscribeLink}} and a one-click List-Unsubscribe header. The design
+ *   must carry {{unsubscribeLink}} somewhere, or it is refused
+ * @param {string} [opts.mtId1] / [opts.mtId2]  whose template and whose
+ *   marketing list
+ * @param {string} [opts.resumeKey]   a workflow run waiting on this mail,
+ *   woken by the first real open — or click, with opts.waitFor: 'click'
+ *   (the default for a run, as opens are not reliable)
+ */
+async function messagesFor(name, to, variables, opts) {
+  opts = opts || {};
+  if (!_templates) throw new Error('email: call initTemplates() before sending a template.');
+  var recipients = (Array.isArray(to) ? to : [to]).map(function(r) { return String(r).trim(); }).filter(Boolean);
+  if (!recipients.length) throw new Error('email: no one to send "' + name + '" to.');
+  var tpl = await _templates.get(name, opts.mtId1, opts.mtId2);
+  if (!tpl) {
+    var nf = new Error('No email template named "' + name + '".');
+    nf.code = 'EMAIL_TEMPLATE_NOT_FOUND';
+    throw nf;
+  }
+  // A design with an unsubscribe link IS marketing: each copy must get its
+  // own link, and whoever unsubscribed must not get it.
+  var designedDoc = require('./lib/designed').isDocument(tpl.document);
+  if (designedDoc && !opts.marketing && (await require('./lib/designed').load()).emailValues(tpl.document).indexOf(_templates.UNSUBSCRIBE) !== -1) {
+    opts = Object.assign({}, opts, { marketing: true });
+  }
+  var perCopy = Boolean(opts.track || opts.marketing || opts.resumeKey);
+  if (!perCopy) {
+    var one = await _templates.renderRow(tpl, variables, opts);
+    return { messages: [{ to: recipients, subject: one.subject, html: one.html, text: one.text, headers: null }], skipped: [] };
+  }
+
+  var tracking = require('./lib/tracking');
+  var designed = require('./lib/designed');
+  if (!designed.isDocument(tpl.document)) {
+    var hand = new Error('Template "' + name + '" is hand-written HTML: tracking, unsubscribe links and waiting on a mail need a template made in the email designer.');
+    hand.code = 'EMAIL_TEMPLATE_NOT_DESIGNED';
+    throw hand;
+  }
+  if (opts.marketing) {
+    var used = (await designed.load()).emailValues(tpl.document);
+    if (used.indexOf(_templates.UNSUBSCRIBE) === -1) {
+      var noLink = new Error('Template "' + name + '" is sent as marketing but has no {{unsubscribeLink}}: add one (usually at the bottom) in the email designer.');
+      noLink.code = 'EMAIL_NO_UNSUBSCRIBE';
+      throw noLink;
+    }
+  }
+  tracking.publicUrl();   // refuses now, before anything is recorded, when it is not set
+
+  var skipped = [];
+  if (opts.marketing) {
+    var gone = await tracking.unsubscribed(recipients, opts.mtId1);
+    recipients = recipients.filter(function(r) {
+      if (gone.indexOf(r.toLowerCase()) === -1) return true;
+      skipped.push({ to: r, reason: 'unsubscribed' });
+      return false;
+    });
+  }
+
+  var messages = [];
+  for (var i = 0; i < recipients.length; i++) {
+    var started = await tracking.startSend({
+      to: recipients[i], templateName: tpl.name, mtId1: opts.mtId1, mtId2: opts.mtId2,
+      track: opts.track, marketing: opts.marketing, resumeKey: opts.resumeKey, waitFor: opts.waitFor
+    });
+    var links = [];
+    var vars = Object.assign({}, variables);
+    if (opts.marketing) vars[_templates.UNSUBSCRIBE] = started.urls.unsubscribe;
+    var copy = await _templates.renderRow(tpl, vars, Object.assign({}, opts, opts.track || opts.resumeKey ? {
+      // Only web links are counted; mailto:/tel: and the unsubscribe link
+      // itself go as they are.
+      link: function(url) {
+        if (!/^https?:\/\//i.test(url) || url === started.urls.unsubscribe) return url;
+        links.push(url);
+        return started.urls.click(links.length - 1);
+      },
+      pixel: started.urls.open
+    } : {}));
+    await tracking.saveLinks(started.id, links);
+    messages.push({
+      to: [recipients[i]], subject: copy.subject, html: copy.html, text: copy.text, code: started.code,
+      headers: opts.marketing
+        ? { 'List-Unsubscribe': '<' + started.urls.unsubscribe + '>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
+        : null
+    });
+  }
+  return { messages: messages, skipped: skipped };
+}
+
+/**
+ * Send a stored template — each recipient's copy (see messagesFor) handed to
+ * the configured provider. → { sent: [to…], skipped: [{ to, reason }], codes: { to: code } }
+ */
 async function sendTemplate(name, to, variables, opts) {
-  const rendered = await renderTemplate(name, variables, opts);
-  return send(to, rendered.subject, rendered.html, (opts || {}).cc, (opts || {}).attachments);
+  opts = opts || {};
+  var made = await messagesFor(name, to, variables, opts);
+  var sent = [];
+  var codes = {};
+  for (var i = 0; i < made.messages.length; i++) {
+    var m = made.messages[i];
+    await send(m.to, m.subject, m.html, opts.cc, opts.attachments, { text: m.text, headers: m.headers });
+    sent = sent.concat(m.to);
+    if (m.code) codes[m.to[0]] = m.code;
+  }
+  return { sent: sent, skipped: made.skipped, codes: codes };
+}
+
+/**
+ * Turn tracking on for this process: where it is reached from outside, and
+ * (optional) how to wake a workflow run waiting on a mail. Mount
+ * trackingRouter() on that address, outside the sign-in gate.
+ *   tracking({ publicUrl: 'https://app.example.com', resume: (key, output) => engine.resumeByKey(key, output) })
+ */
+function tracking(config) {
+  require('./lib/tracking').configure(config);
+}
+
+/** The public /email/o|c|u routes (no sign-in by design). Mount after initTemplates(). */
+function trackingRouter() {
+  return require('./lib/trackingRouter')();
+}
+
+/** One copy's state by its code: opened / clicked / unsubscribed, and the automatic events beside them. */
+function trackingStatus(code) {
+  return require('./lib/tracking').status(code);
 }
 
 function templatesReady() {
@@ -277,7 +414,11 @@ module.exports = {
   initTemplates,
   templatesRouter,
   renderTemplate,
+  messagesFor,
   sendTemplate,
+  tracking,
+  trackingRouter,
+  trackingStatus,
   templatesReady,
   init,
   configureFromEnv,
