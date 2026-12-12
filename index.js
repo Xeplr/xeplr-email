@@ -305,9 +305,13 @@ async function messagesFor(name, to, variables, opts) {
     opts = Object.assign({}, opts, { marketing: true });
   }
   var perCopy = Boolean(opts.track || opts.marketing || opts.resumeKey);
+  // A TABLE OF ROWS that attaches the rest: the files each copy carries, the
+  // same for every copy (the rows are the send's, not a recipient's). The
+  // sender writes and attaches them (@xeplr/actions email-send).
+  var files = designedDoc ? await rowFiles(tpl.document, variables) : [];
   if (!perCopy) {
     var one = await _templates.renderRow(tpl, variables, opts);
-    return { messages: [{ to: recipients, subject: one.subject, html: one.html, text: one.text, headers: null }], skipped: [] };
+    return { messages: [{ to: recipients, subject: one.subject, html: one.html, text: one.text, headers: null }], skipped: [], files: files };
   }
 
   var tracking = require('./lib/tracking');
@@ -364,7 +368,13 @@ async function messagesFor(name, to, variables, opts) {
         : null
     });
   }
-  return { messages: messages, skipped: skipped };
+  return { messages: messages, skipped: skipped, files: files };
+}
+
+/** The row files a designed email attaches (ui-factory emailRowFiles; none with an older one). */
+async function rowFiles(doc, variables) {
+  var m = await require('./lib/designed').load();
+  return typeof m.emailRowFiles === 'function' ? m.emailRowFiles(doc, variables || {}) : [];
 }
 
 /**

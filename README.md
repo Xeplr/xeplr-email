@@ -55,7 +55,7 @@ Depends on `@xeplr/utils`, `@xeplr/base-apis` and `@xeplr/db`. The provider SDK 
 | `initTemplates(config?)` | Create, migrate and connect the template store. Returns the templates module |
 | `templatesRouter({ auth, owner? })` | Express router for template CRUD, preview and tracking totals |
 | `renderTemplate(name, variables, opts?)` | `{ templateName, subject, html, text, designed }` — `opts.strict`, `opts.mtId1`, `opts.mtId2` |
-| `messagesFor(name, to, variables, opts?)` | Each recipient's copy, for any sender: `{ messages: [{ to, subject, html, text, headers, code? }], skipped }` (see [Tracking](#tracking)) |
+| `messagesFor(name, to, variables, opts?)` | Each recipient's copy, for any sender: `{ messages: [{ to, subject, html, text, headers, code? }], skipped, files }` (see [Tracking](#tracking)). `files`: a designed email's Tables of rows set to attach the rest (`rest: 'xlsx' \| 'csv'`) whose rows run past their limit — `[{ filename, format, columns, rows }]`, the same for every copy, for the sender to write and attach (`@xeplr/actions` email-send does). `sendTemplate` does not write them: its copies say how many more rows there are |
 | `sendTemplate(name, to, variables, opts?)` | `messagesFor`, then `send` each → `{ sent, skipped, codes }` — `opts.cc`, `opts.attachments`, `opts.strict`, `opts.mtId1/mtId2`, `opts.track`, `opts.marketing`, `opts.resumeKey`, `opts.waitFor` |
 | `tracking({ publicUrl, resume? })` | Turn tracking on: the address this app is reached at, and how to wake a waiting workflow run |
 | `trackingRouter()` | The public `/email/o|c|u` routes — mount **outside** the sign-in gate |
