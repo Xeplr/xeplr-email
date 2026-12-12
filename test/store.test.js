@@ -123,6 +123,24 @@ test('a designed template: saved from its document, checked by the designer\'s r
   assert.ok(hand.warnings.length > 0, 'hand-written HTML gets advice');
 });
 
+test('a Table of rows that attaches the rest: messagesFor hands the sender the file, the copy says so', async function(t) {
+  if (skip) return t.skip(skip);
+  var m = await import('@xeplr/ui-factory/model');
+  if (typeof m.emailRowFiles !== 'function') return t.skip('needs @xeplr/ui-factory with emailRowFiles');
+  var doc = m.createEmail({ id: 'orders', name: 'Orders', subject: 'Your orders' });
+  var r = m.addBlock(doc, 'rows');
+  doc = m.setBlockProps(r.doc, r.id, { source: 'orders', max: 1, rest: 'csv', columns: [{ key: 'no', label: 'Order' }] });
+  await require('../lib/templates').save({ name: 'Orders list', document: doc });
+  var rows = [{ no: 'SO-1' }, { no: 'SO-2' }];
+  var made = await email.messagesFor('Orders list', ['ann@example.com'], { orders: rows });
+  assert.equal(made.files.length, 1);
+  assert.equal(made.files[0].filename, 'orders.csv');
+  assert.deepEqual(made.files[0].rows, rows);
+  assert.ok(made.messages[0].html.includes('and 1 more — the full list is attached'));
+  var few = await email.messagesFor('Orders list', ['ann@example.com'], { orders: rows.slice(0, 1) });
+  assert.deepEqual(few.files, [], 'within the limit: nothing to attach');
+});
+
 test('a designed template\'s values are text, and a link value must be a link', async function(t) {
   if (skip) return t.skip(skip);
   var out = await email.renderTemplate('Win-back', { firstName: '<img src=x onerror=alert(1)>', shopLink: 'https://shop.example' }, { strict: false });

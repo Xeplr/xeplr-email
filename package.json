@@ -31,8 +31,8 @@
   "dependencies": {
     "@xeplr/base-apis": "^2.0.0",
     "@xeplr/db": "^1.0.0",
-    "@xeplr/ui-factory": "^1.25.0",
-    "@xeplr/utils": "^2.2.0"
+    "@xeplr/utils": "^2.2.0",
+    "@xeplr/ui-factory": "^1.33.0"
   },
   "scripts": {
     "test": "node --test test/*.test.js",
