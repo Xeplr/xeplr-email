@@ -390,7 +390,7 @@ Why the database name has no default: **templates are app-specific.** A registra
 
 ### Routes
 
-`templatesRouter({ auth, owner })` — `auth` is middleware run before every route. **Omitted, the routes are open**: fine locally, wrong for anything reachable, since whoever can edit a template changes what the install sends to customers. `owner(req)` → `{ mtId1, mtId2 }` says whose templates a request reads and saves (the host's tenancy); omitted, the product's own.
+`templatesRouter({ auth, owner, requireApi })` — `auth` is middleware run before every route. **Omitted, the routes are open**: fine locally, wrong for anything reachable, since whoever can edit a template changes what the install sends to customers. `owner(req)` → `{ mtId1, mtId2 }` says whose templates a request reads and saves (the host's tenancy); omitted, the product's own.
 
 **An id says which template, never whose.** A company that has no copy of a template opens the product's (the lookup falls back), and the designer saves with the id it opened. So a save never patches a row that is not the caller's own: the product's default (or the company's, to a workspace) becomes the caller's **own copy** on its first save (`copied: true`, a new id), and every other company keeps the default. Another tenant's row answers 404, as if it were not there. Delete takes only the caller's own rows: removing a company's copy brings the default back for it; the default itself answers 403 (`EMAIL_TEMPLATE_NOT_YOURS`) to anyone but its owner (a host with no `owner`, or one that answers `{}` for its platform admin). Before 1.3, a save or delete with an id changed whichever row it named.
 
@@ -403,7 +403,18 @@ Why the database name has no default: **templates are app-specific.** A registra
 | `POST /email-templates/:name/preview` | `{ variables }` → the rendered `{ subject, html, text }`, **not sent**, with `strict: false` |
 | `GET /email-templates/:name/sends` | the owner's tracked sends of it: `{ sent, opened, clicked, unsubscribed }` — people, not events; automatic ones not counted |
 
-A host lists these in its `apis` catalog (its `migrations-auth/`), with a group per route.
+**Permissions, shipped here.** Pass `requireApi` (`@xeplr/base-apis`) and each route checks its own name, `templatesApi`: *List email templates* (the list, one, its totals), *Save an email template*, *Remove an email template*, *Preview an email template*. Mount the router with `templatesCatalog` so base-apis registers every route with the app's auth, and add `authMigrationsDir` (`migrations-auth/email_0001_templates_access.sql`) to `XEPLR_AUTH_MIGRATIONS`: the menu **Email templates** (the drawer key must be exactly that), the four `apis` rows in groups `emails:view` / `emails:edit`, mapped to Super Admin, CompanyAdmin and Admin. An app maps its own roles (a recruiting app's Recruiter) in its own migration.
+
+```js
+routes: {
+  '/api/email': {
+    router: [memberGate, email.templatesRouter({ requireApi, owner: function(req) { return { mtId1: req.headers['x-company-id'] }; } })],
+    catalog: email.templatesCatalog
+  }
+}
+```
+
+Without `requireApi`, a host lists these in its own `apis` catalog (its `migrations-auth/`), with a group per route.
 
 ## Tracking
 
