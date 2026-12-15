@@ -18,8 +18,9 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - `lib/designed.js` — `load()` = `import('@xeplr/ui-factory/model')` (emailHtml, fillEmail, validateEmail, emailValues, emailWarnings), `isDocument()`
 - `lib/tracking.js` — `configure({ publicUrl, resume })`, `startSend()` (row BEFORE the mail goes), `saveLinks()`, `unsubscribed()`, `record()` (+ `automatic()` heuristics, `wake()` once), `unsubscribe()`, `status()`, `totals()`
 - `lib/trackingRouter.js` — PUBLIC `GET /email/o/:code` (gif), `GET /email/c/:code/:n` (302), `GET|POST /email/u/:code` (GET only asks)
-- `lib/templates.js` — `render()` → `get()` by owner → `renderRow()` (designed: `fillEmail(emailHtml(doc))`; hand-written: `substitute`), `prepare()` (save: validate a design, derive subject/html/variables; warnings for hand HTML), `substitute()`, `tokensIn()`, `describeVariables()`, `list/get/save/remove` (mtId1/mtId2 resolution, soft delete)
-- `lib/templatesRouter.js` — Express: `GET /email-templates[/:name]`, `POST /email-templates/save|delete`, `POST /email-templates/:name/preview`; gate = `config.auth`
+- `lib/templates.js` — `render()` → `get()` by owner → `renderRow()` (designed: `fillEmail(emailHtml(doc))`; hand-written: `substitute`), `prepare()` (save: validate a design, derive subject/html/variables; warnings for hand HTML), `substitute()`, `tokensIn()`, `describeVariables()`, `list/get/save/remove` (mtId1/mtId2 resolution, soft delete), `byId()`, `relation(row, owner)` → own / broader / other
+- `lib/templatesRouter.js` — Express: `GET /email-templates[/:name]`, `POST /email-templates/save|delete` (`requireApi` → each route checks its `templatesApi` name; an id is checked against `owner(req)`: own → patched, broader → copied as the caller's own, other → 404; delete own only), `POST /email-templates/:name/preview`; gate = `config.auth`
+- `lib/templatesCatalog.js` — `API` (= `templatesApi`) and `catalog` (= `templatesCatalog`, groups `emails:view|edit`, menu 'Email templates'); `migrations-auth/email_0001_templates_access.sql` (= `authMigrationsDir`) its rows + Super Admin/CompanyAdmin/Admin mappings
 - `lib/htmlSafety.js` — `sanitize()`, `inspect()`; not exported or called
 - `models/EmailTemplate.js` (`multiTenant: false`), `migrations/0001_email_templates.sql`, `0002_templates_tenancy.sql` (mtId1/mtId2/document), `0003_email_tracking.sql` (email_sends, email_send_links, email_events, email_unsubscribes)
 - `bin/xeplr-email-public.js` — CLI for `startPublic()` (`--config forms.json`, `--dry-run`, …)
@@ -39,7 +40,7 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - Browser script → `embed/embed.js`, then `npm run build:embed`
 - Template syntax → `lib/templates.js` (`TOKEN`, `substitute()`); a designed email's HTML or value filling → `@xeplr/ui-factory` `src/email.js` (never a copy here)
 - What counts as automatic → `lib/tracking.js` `automatic()`; the public pages → `lib/trackingRouter.js`
-- Template routes → `lib/templatesRouter.js` (host adds the `apis` rows in its `migrations-auth/`)
+- Template routes → `lib/templatesRouter.js` + its line in `lib/templatesCatalog.js` + a row in a NEW `migrations-auth/email_000N_*.sql` (`test/templatesCatalog.test.js` fails otherwise)
 - Template table → NEW `migrations/000N_*.sql`
 
 ## Rules and traps
@@ -50,7 +51,8 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - Values in a DESIGNED template are text only (fillEmail after rendering); a hand-written one substitutes raw, as before.
 - Never point a website at `start()`; `startPublic()` binds `127.0.0.1` by default, and `trustProxy` only behind nginx.
 - `EMAIL_PUBLIC_TOKEN_SECRET` unset → new secret per start (tokens die on restart). Throttle is in-memory, per process.
+- Never patch or delete a template by id without `relation()`: the designer saves with the id it OPENED, which is the product's default until the company has its own copy.
 - `requiredEnv` is a getter — read after `.env` is loaded.
 
 ## Test
-- `npm test` (`node --test test/*.test.js`). `store.test.js` — real local Postgres (Mac user, no password; skipped without) + a real SMTP server: designed templates, tenancy, tracking over HTTP, unsubscribe, routes. The rest need no DB or provider: `templates.test.js` (substitution only), `controlling.test.js` (rules + the real handler over http), `public.test.js` (public handler, forms, tokens, throttle; `send` replaced).
+- `npm test` (`node --test test/*.test.js`). `store.test.js` — real local Postgres (Mac user, no password; skipped without) + a real SMTP server: designed templates, tenancy, tracking over HTTP, unsubscribe, routes. The rest need no DB or provider: `templates.test.js` (substitution only), `controlling.test.js` (rules + the real handler over http), `public.test.js` (public handler, forms, tokens, throttle; `send` replaced), `templatesCatalog.test.js` (catalog == the real router, each route's requireApi name, the auth rows).

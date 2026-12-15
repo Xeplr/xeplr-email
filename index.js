@@ -423,6 +423,10 @@ module.exports = {
   templatesRequiredEnv,
   initTemplates,
   templatesRouter,
+  // The template routes' permissions: names, catalog, the auth rows' folder.
+  templatesApi: require('./lib/templatesCatalog').API,
+  templatesCatalog: require('./lib/templatesCatalog').catalog,
+  authMigrationsDir: require('path').join(__dirname, 'migrations-auth'),
   renderTemplate,
   messagesFor,
   sendTemplate,
