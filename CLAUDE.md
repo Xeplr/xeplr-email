@@ -18,8 +18,8 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - `lib/designed.js` — `load()` = `import('@xeplr/ui-factory/model')` (emailHtml, fillEmail, validateEmail, emailValues, emailWarnings), `isDocument()`
 - `lib/tracking.js` — `configure({ publicUrl, resume })`, `startSend()` (row BEFORE the mail goes), `saveLinks()`, `unsubscribed()`, `record()` (+ `automatic()` heuristics, `wake()` once), `unsubscribe()`, `status()`, `totals()`
 - `lib/trackingRouter.js` — PUBLIC `GET /email/o/:code` (gif), `GET /email/c/:code/:n` (302), `GET|POST /email/u/:code` (GET only asks)
-- `lib/templates.js` — `render()` → `get()` by owner → `renderRow()` (designed: `fillEmail(emailHtml(doc))`; hand-written: `substitute`), `prepare()` (save: validate a design, derive subject/html/variables; warnings for hand HTML), `substitute()`, `tokensIn()`, `describeVariables()`, `list/get/save/remove` (mtId1/mtId2 resolution, soft delete)
-- `lib/templatesRouter.js` — Express: `GET /email-templates[/:name]`, `POST /email-templates/save|delete`, `POST /email-templates/:name/preview`; gate = `config.auth`
+- `lib/templates.js` — `render()` → `get()` by owner → `renderRow()` (designed: `fillEmail(emailHtml(doc))`; hand-written: `substitute`), `prepare()` (save: validate a design, derive subject/html/variables; warnings for hand HTML), `substitute()`, `tokensIn()`, `describeVariables()`, `list/get/save/remove` (mtId1/mtId2 resolution, soft delete), `byId()`, `relation(row, owner)` → own / broader / other
+- `lib/templatesRouter.js` — Express: `GET /email-templates[/:name]`, `POST /email-templates/save|delete` (an id is checked against `owner(req)`: own → patched, broader → copied as the caller's own, other → 404; delete own only), `POST /email-templates/:name/preview`; gate = `config.auth`
 - `lib/htmlSafety.js` — `sanitize()`, `inspect()`; not exported or called
 - `models/EmailTemplate.js` (`multiTenant: false`), `migrations/0001_email_templates.sql`, `0002_templates_tenancy.sql` (mtId1/mtId2/document), `0003_email_tracking.sql` (email_sends, email_send_links, email_events, email_unsubscribes)
 - `bin/xeplr-email-public.js` — CLI for `startPublic()` (`--config forms.json`, `--dry-run`, …)
@@ -50,6 +50,7 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - Values in a DESIGNED template are text only (fillEmail after rendering); a hand-written one substitutes raw, as before.
 - Never point a website at `start()`; `startPublic()` binds `127.0.0.1` by default, and `trustProxy` only behind nginx.
 - `EMAIL_PUBLIC_TOKEN_SECRET` unset → new secret per start (tokens die on restart). Throttle is in-memory, per process.
+- Never patch or delete a template by id without `relation()`: the designer saves with the id it OPENED, which is the product's default until the company has its own copy.
 - `requiredEnv` is a getter — read after `.env` is loaded.
 
 ## Test

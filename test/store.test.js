@@ -288,3 +288,40 @@ test('the template routes: save a design, list it, and its totals', async functi
   var totals = await (await fetch(base + '/email-templates/Win-back/sends', { headers: { 'x-company-id': 'acme' } })).json();
   assert.deepEqual(totals.dataArray[0], { sent: 5, opened: 3, clicked: 3, unsubscribed: 1 });
 });
+
+test('an id says which template, never whose: a company\'s first save is its own copy; another\'s row is not there', async function(t) {
+  if (skip) return t.skip(skip);
+  var T = require('../lib/templates');
+  var doc = function(subject) { var d = designedEmail(false); d.subject = subject; return d; };
+  function post(path, body, company) {
+    var h = { 'content-type': 'application/json' };
+    if (company) h['x-company-id'] = company;
+    return fetch(base + path, { method: 'POST', headers: h, body: JSON.stringify(body) });
+  }
+  var product = await T.save({ name: 'Invite', document: doc('Your interview') });
+  var opened = (await (await fetch(base + '/email-templates/Invite', { headers: { 'x-company-id': 'acme' } })).json()).dataArray[0];
+  assert.equal(opened.id, product.id, 'acme has no copy yet: the designer opens the product\'s');
+
+  var res = await post('/email-templates/save', { id: opened.id, name: 'Invite', document: doc('Your interview at Acme') }, 'acme');
+  var body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.copied, true);
+  assert.notEqual(body.updatedIds[0], product.id, 'a new row, acme\'s own');
+  assert.equal((await T.byId(product.id)).subject, 'Your interview', 'the product\'s default is untouched');
+  assert.equal((await email.renderTemplate('Invite', { firstName: 'A', shopLink: 'https://s.example' }, { mtId1: 'acme' })).subject, 'Your interview at Acme');
+  assert.equal((await email.renderTemplate('Invite', { firstName: 'A', shopLink: 'https://s.example' }, { mtId1: 'globex' })).subject, 'Your interview', 'other companies still get the default');
+
+  var again = await (await post('/email-templates/save', { id: body.updatedIds[0], name: 'Invite', document: doc('Acme: your interview') }, 'acme')).json();
+  assert.deepEqual([again.copied, again.updatedIds[0]], [false, body.updatedIds[0]], 'acme\'s own row is updated in place');
+
+  var foreign = await post('/email-templates/save', { id: body.updatedIds[0], name: 'Invite', document: doc('Hijacked') }, 'globex');
+  assert.equal(foreign.status, 404, 'another company\'s row answers as if it were not there');
+  assert.equal((await T.byId(body.updatedIds[0])).subject, 'Acme: your interview');
+
+  assert.equal((await post('/email-templates/delete', { ids: [product.id] }, 'acme')).status, 403, 'a company cannot remove the default');
+  assert.equal((await post('/email-templates/delete', { ids: [body.updatedIds[0]] }, 'globex')).status, 404);
+  assert.equal((await T.byId(product.id)).isActive, true);
+  assert.equal((await post('/email-templates/delete', { ids: [body.updatedIds[0]] }, 'acme')).status, 200, 'its own copy, yes');
+  assert.equal((await email.renderTemplate('Invite', { firstName: 'A', shopLink: 'https://s.example' }, { mtId1: 'acme' })).subject, 'Your interview', 'and the default is back for it');
+  assert.equal((await post('/email-templates/delete', { ids: [product.id] })).status, 200, 'the product\'s owner removes its own');
+});
