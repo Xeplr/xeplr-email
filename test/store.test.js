@@ -290,6 +290,25 @@ test('Answer buttons: each a counted link; a real click wakes the run with its a
   }
 });
 
+test('an approval\'s email: Answer buttons added when the design has none, its own kept; Urgent: before the subject', async function(t) {
+  if (skip) return t.skip(skip);
+  await require('../lib/templates').save({ name: 'Plain approval', document: {
+    kind: 'xeplr-email', version: 1, id: 'plainapproval', name: 'Plain approval', subject: 'Order {{orderNo}} to approve',
+    blocks: [{ id: 'b1', type: 'text', props: { text: 'Order {{orderNo}} is waiting for you.' } }]
+  } });
+  var m = await email.messagesFor('Plain approval', ['gil@example.com'], { orderNo: 'PO-9' }, { mtId1: 'acme', resumeKey: 'task-key-1', answers: { first: 'Approve', second: 'Reject' }, subjectPrefix: 'Urgent:' });
+  var html = m.messages[0].html;
+  assert.equal(m.messages[0].subject, 'Urgent: Order PO-9 to approve');
+  assert.ok(/>Approve<\/a>/.test(html) && />Reject<\/a>/.test(html), 'Approve and Reject added at the end');
+  assert.ok(!/href="answer:/.test(html) && /\/email\/c\/[^"]+\/0"/.test(html), '...as counted links');
+  var own = await email.messagesFor('Approve order', ['gil@example.com'], { orderNo: 'PO-9' }, { mtId1: 'acme', resumeKey: 'task-key-2', answers: { first: 'Approve', second: 'Reject' }, subjectPrefix: 'Urgent:' });
+  assert.ok(/>Send back<\/a>/.test(own.messages[0].html) && !/>Reject<\/a>/.test(own.messages[0].html), 'a design with its own Answer buttons keeps them, in its words');
+  var noPrefixTwice = await email.messagesFor('Plain approval', ['gil@example.com'], { orderNo: 'Urgent: x' }, { mtId1: 'acme', resumeKey: 'task-key-3', answers: {}, subjectPrefix: 'Order' });
+  assert.equal(noPrefixTwice.messages[0].subject, 'Order Urgent: x to approve', 'a subject already starting with the words is not given them twice');
+  await assert.rejects(email.messagesFor('Plain approval', ['gil@example.com'], { orderNo: 'PO-9' }, { mtId1: 'acme', answers: {} }),
+    function(e) { return e.code === 'EMAIL_ANSWERS_NEED_WAIT'; }, 'added Answer buttons still need a run waiting');
+});
+
 test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
   if (skip) return t.skip(skip);
   var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'bo@example.com' }).first()).code;

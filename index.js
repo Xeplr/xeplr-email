@@ -283,6 +283,9 @@ async function renderTemplate(name, variables, opts) {
  *   must carry {{unsubscribeLink}} somewhere, or it is refused
  * @param {string} [opts.mtId1] / [opts.mtId2]  whose template and whose
  *   marketing list
+ * @param {object} [opts.answers]  { first, second, third? }: Answer buttons
+ *   added at the end when the design has none (an approval's Approve / Reject)
+ * @param {string} [opts.subjectPrefix]  words before the subject ("Urgent:")
  * @param {string} [opts.resumeKey]   a workflow run waiting on this mail,
  *   woken by the first real open — or click, with opts.waitFor: 'click'
  *   (the default for a run, as opens are not reliable)
@@ -297,6 +300,17 @@ async function messagesFor(name, to, variables, opts) {
     var nf = new Error('No email template named "' + name + '".');
     nf.code = 'EMAIL_TEMPLATE_NOT_FOUND';
     throw nf;
+  }
+  // ANSWER BUTTONS ADDED WHEN THE DESIGN HAS NONE (opts.answers: { first,
+  // second, third? }): an approval's email always carries Approve / Reject,
+  // whether or not the person who designed it put them in. Its own block,
+  // where they put it and in their words, is kept as it is.
+  if (opts.answers && require('./lib/designed').isDocument(tpl.document)) {
+    var mA = await require('./lib/designed').load();
+    if (typeof mA.emailAsksAnswer === 'function' && !mA.emailAsksAnswer(tpl.document)) {
+      var block = { id: 'xeplr_answers', type: 'answers', props: Object.assign({ first: 'Approve', second: 'Reject', third: '', align: 'left', radius: 6 }, opts.answers) };
+      tpl = Object.assign({}, tpl, { document: Object.assign({}, tpl.document, { blocks: (tpl.document.blocks || []).concat([block]) }) });
+    }
   }
   // A design with an unsubscribe link IS marketing: each copy must get its
   // own link, and whoever unsubscribed must not get it.
@@ -323,7 +337,7 @@ async function messagesFor(name, to, variables, opts) {
   var files = designedDoc ? await rowFiles(tpl.document, variables) : [];
   if (!perCopy) {
     var one = await _templates.renderRow(tpl, variables, opts);
-    return { messages: [{ to: recipients, subject: one.subject, html: one.html, text: one.text, headers: null }], skipped: [], files: files };
+    return { messages: [{ to: recipients, subject: withPrefix(opts, one.subject), html: one.html, text: one.text, headers: null }], skipped: [], files: files };
   }
 
   var tracking = require('./lib/tracking');
@@ -375,13 +389,21 @@ async function messagesFor(name, to, variables, opts) {
     } : {}));
     await tracking.saveLinks(started.id, links);
     messages.push({
-      to: [recipients[i]], subject: copy.subject, html: copy.html, text: copy.text, code: started.code,
+      to: [recipients[i]], subject: withPrefix(opts, copy.subject), html: copy.html, text: copy.text, code: started.code,
       headers: opts.marketing
         ? { 'List-Unsubscribe': '<' + started.urls.unsubscribe + '>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
         : null
     });
   }
   return { messages: messages, skipped: skipped, files: files };
+}
+
+/** opts.subjectPrefix ("Urgent:") before the subject, once. */
+function withPrefix(opts, subject) {
+  var p = opts && typeof opts.subjectPrefix === 'string' ? opts.subjectPrefix.trim() : '';
+  if (!p) return subject;
+  var s = String(subject || '');
+  return s.toLowerCase().indexOf(p.toLowerCase()) === 0 ? s : p + ' ' + s;
 }
 
 /** The row files a designed email attaches (ui-factory emailRowFiles; none with an older one). */
