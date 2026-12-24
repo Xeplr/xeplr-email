@@ -335,6 +335,41 @@ test('a campaign step\'s results: each copy under its sendKey and whose it is; p
   assert.ok(other.codes['hal@example.com']);
 });
 
+test('a waiting copy past its expiresAt: a click wakes nothing and says the link has expired; before it, it works', async function(t) {
+  if (skip) return t.skip(skip);
+  var start = woken.length;
+  var soon = new Date(Date.now() + 60 * 60000).toISOString();
+  var inTime = await email.sendTemplate('Win-back', ['kim@example.com'], { firstName: 'K', shopLink: 'https://shop.example/verify' }, { mtId1: 'verify-co', resumeKey: 'verify-in-time', waitFor: 'click', expiresAt: soon });
+  var c1 = inTime.codes['kim@example.com'];
+  assert.equal(new Date((await sendRow(c1)).expiresAt).toISOString(), soon, 'kept on the copy');
+  await aged(c1);
+  var ok = await get('/email/c/' + c1 + '/0');
+  assert.equal(ok.status, 302, 'in time: sent on');
+  assert.deepEqual(woken.slice(start).map(function(w) { return w.key; }), ['verify-in-time'], '...and the run woken');
+
+  var late = await email.sendTemplate('Win-back', ['lou@example.com'], { firstName: 'L', shopLink: 'https://shop.example/verify' }, { mtId1: 'verify-co', resumeKey: 'verify-late', waitFor: 'click', expiresAt: soon });
+  var c2 = late.codes['lou@example.com'];
+  await aged(c2);
+  await require('../lib/db').model().knex()('email_sends').where({ code: c2 }).update({ expiresAt: new Date(Date.now() - 1000).toISOString() });
+  var gone = await get('/email/c/' + c2 + '/0');
+  assert.equal(gone.status, 410, 'late: 410, not sent on');
+  assert.match(await gone.text(), /This link has expired/);
+  assert.ok(!woken.slice(start).some(function(w) { return w.key === 'verify-late'; }), '...and nothing woken');
+  assert.ok((await sendRow(c2)).clickedAt, '...the click still counted');
+
+  var ask = await email.sendTemplate('Approve order', ['max@example.com'], { orderNo: 'PO-8' }, { mtId1: 'verify-co', resumeKey: 'answer-late', expiresAt: soon });
+  var c3 = ask.codes['max@example.com'];
+  await aged(c3);
+  await require('../lib/db').model().knex()('email_sends').where({ code: c3 }).update({ expiresAt: new Date(Date.now() - 1000).toISOString() });
+  assert.match(await (await get('/email/c/' + c3 + '/0')).text(), /This link has expired/, 'an Answer button too');
+  var sent = await fetch(base + '/email/c/' + c3 + '/0', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': BROWSER }, body: 'comment=late' });
+  assert.equal(sent.status, 410, '...and its Send');
+  assert.ok(!woken.slice(start).some(function(w) { return w.key === 'answer-late'; }) && (await sendRow(c3)).answer === null, '...answering nothing');
+
+  await assert.rejects(email.messagesFor('Win-back', ['x@example.com'], { firstName: 'X', shopLink: 'https://a.example' }, { mtId1: 'verify-co', expiresAt: soon }), /needs resumeKey/);
+  await assert.rejects(email.messagesFor('Win-back', ['x@example.com'], { firstName: 'X', shopLink: 'https://a.example' }, { mtId1: 'verify-co', resumeKey: 'k', expiresAt: 'tomorrowish' }), /not a time/);
+});
+
 test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
   if (skip) return t.skip(skip);
   var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'bo@example.com' }).first()).code;

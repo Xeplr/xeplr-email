@@ -293,10 +293,17 @@ async function renderTemplate(name, variables, opts) {
  * @param {string} [opts.resumeKey]   a workflow run waiting on this mail,
  *   woken by the first real open — or click, with opts.waitFor: 'click'
  *   (the default for a run, as opens are not reliable)
+ * @param {string} [opts.expiresAt]  when the waiting run stops waiting (its
+ *   "If it takes longer than"): a click after it wakes nothing and shows
+ *   "This link has expired". Only with opts.resumeKey.
  */
 async function messagesFor(name, to, variables, opts) {
   opts = opts || {};
   if (!_templates) throw new Error('email: call initTemplates() before sending a template.');
+  if (opts.expiresAt !== undefined && opts.expiresAt !== null && opts.expiresAt !== '') {
+    if (isNaN(new Date(opts.expiresAt).getTime())) throw new Error('email: expiresAt "' + opts.expiresAt + '" is not a time.');
+    if (!opts.resumeKey) throw new Error('email: expiresAt is when a waiting run stops waiting, so it needs resumeKey.');
+  }
   var recipients = (Array.isArray(to) ? to : [to]).map(function(r) { return String(r).trim(); }).filter(Boolean);
   if (!recipients.length) throw new Error('email: no one to send "' + name + '" to.');
   var tpl = await _templates.get(name, opts.mtId1, opts.mtId2);
@@ -377,7 +384,7 @@ async function messagesFor(name, to, variables, opts) {
     var started = await tracking.startSend({
       to: recipients[i], templateName: tpl.name, mtId1: opts.mtId1, mtId2: opts.mtId2,
       track: opts.track, marketing: opts.marketing, resumeKey: opts.resumeKey, waitFor: opts.waitFor,
-      sendKey: opts.sendKey, who: whoFor(opts, recipients[i], i)
+      sendKey: opts.sendKey, who: whoFor(opts, recipients[i], i), expiresAt: opts.expiresAt
     });
     var links = [];
     var vars = Object.assign({}, variables);
