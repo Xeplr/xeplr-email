@@ -304,6 +304,18 @@ async function messagesFor(name, to, variables, opts) {
   if (designedDoc && !opts.marketing && (await require('./lib/designed').load()).emailValues(tpl.document).indexOf(_templates.UNSUBSCRIBE) !== -1) {
     opts = Object.assign({}, opts, { marketing: true });
   }
+  // ANSWER BUTTONS (@xeplr/ui-factory's `answers` block): each copy's buttons
+  // must reach the run waiting on this mail, or they would go nowhere. So a
+  // send with them and no run waiting is refused, and the run waits for a
+  // CLICK — an open carries no answer.
+  var m0 = designedDoc ? await require('./lib/designed').load() : null;
+  var asksAnswer = Boolean(m0 && typeof m0.emailAsksAnswer === 'function' && m0.emailAsksAnswer(tpl.document));
+  if (asksAnswer && !opts.resumeKey) {
+    var lone = new Error('Template "' + name + '" has Answer buttons: send it from a workflow step that waits for the reply, so a click reaches the run.');
+    lone.code = 'EMAIL_ANSWERS_NEED_WAIT';
+    throw lone;
+  }
+  if (asksAnswer) opts = Object.assign({}, opts, { waitFor: 'click' });
   var perCopy = Boolean(opts.track || opts.marketing || opts.resumeKey);
   // A TABLE OF ROWS that attaches the rest: the files each copy carries, the
   // same for every copy (the rows are the send's, not a recipient's). The
@@ -351,10 +363,11 @@ async function messagesFor(name, to, variables, opts) {
     var vars = Object.assign({}, variables);
     if (opts.marketing) vars[_templates.UNSUBSCRIBE] = started.urls.unsubscribe;
     var copy = await _templates.renderRow(tpl, vars, Object.assign({}, opts, opts.track || opts.resumeKey ? {
-      // Only web links are counted; mailto:/tel: and the unsubscribe link
-      // itself go as they are.
+      // Only web links and Answer buttons (answer:<words>) are counted;
+      // mailto:/tel: and the unsubscribe link itself go as they are.
       link: function(url) {
-        if (!/^https?:\/\//i.test(url) || url === started.urls.unsubscribe) return url;
+        var answer = m0 && typeof m0.answerOf === 'function' ? m0.answerOf(url) : null;
+        if ((!/^https?:\/\//i.test(url) && answer === null) || url === started.urls.unsubscribe) return url;
         links.push(url);
         return started.urls.click(links.length - 1);
       },

@@ -31,6 +31,7 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - Public: browser `embed.js` → `GET /token/:key` → `POST /send/:key` → limits → honeypot → token → `checkSubmission()` → captcha → `composeMail()` → `send(form.to, …)`.
 - Template: `sendTemplate(name, to, vars, opts)` → `messagesFor()` → plain: one `renderRow()`; tracked/marketing/resume: per recipient `tracking.startSend()` → `renderRow(…, { link, pixel })` → `saveLinks()` → `send(…, { text, headers })`.
 - Tracking: `/email/c/:code/:n` → `tracking.record('click')` → event (automatic?) → `clickedAt` → `wake()` → host's `resume(key, output)` → 302.
+- Answer buttons (`answer:<words>` links, ui-factory `answers` block): `messagesFor` refuses them without `resumeKey` (`EMAIL_ANSWERS_NEED_WAIT`), forces `waitFor: 'click'`, counts them in `link()`; a click → `tracking.answerOfLink()` → `wake()` resumes with `{ answer }` → the router answers a Thank you / Already answered page, no redirect.
 
 ## To change X, edit Y
 - Provider settings / env → `@xeplr/utils` `emailConfigFromEnv` (required list here: `providerRequiredEnv` in `index.js`)

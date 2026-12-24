@@ -230,6 +230,41 @@ test('a wake the run was not ready for is tried again on the next click; a gone 
   }
 });
 
+test('Answer buttons: each a counted link; a real click wakes the run with its answer, once; never sent with no run waiting', async function(t) {
+  if (skip) return t.skip(skip);
+  await require('../lib/templates').save({ name: 'Approve order', document: {
+    kind: 'xeplr-email', version: 1, id: 'approve', name: 'Approve order', subject: 'Approve order {{orderNo}}?',
+    blocks: [
+      { id: 'b1', type: 'text', props: { text: 'Order {{orderNo}} needs your answer.' } },
+      { id: 'b2', type: 'answers', props: { first: 'Approve', second: 'Send back', third: '' } }
+    ]
+  } });
+  await assert.rejects(email.sendTemplate('Approve order', ['fay@example.com'], { orderNo: 'PO-7' }, { mtId1: 'acme' }),
+    function(e) { return e.code === 'EMAIL_ANSWERS_NEED_WAIT'; }, 'no run waiting: refused, nothing sent');
+  var before = smtp.messages.length;
+  var r = await email.sendTemplate('Approve order', ['fay@example.com'], { orderNo: 'PO-7' }, { mtId1: 'acme', resumeKey: 'run-key-answer', waitFor: 'open' });
+  assert.equal(smtp.messages.length, before + 1);
+  var code = r.codes['fay@example.com'];
+  var body = bodyOf(smtp.messages[smtp.messages.length - 1]);
+  assert.ok(body.includes('href="' + base + '/email/c/' + code + '/0"') && body.includes('href="' + base + '/email/c/' + code + '/1"'), 'each answer a counted link');
+  assert.ok(!/href="answer:/.test(body), 'no answer: link is left in the mail');
+  assert.equal((await sendRow(code)).waitFor, 'click', 'waits for a click even when asked for an open: an open carries no answer');
+
+  var start = woken.length;
+  var scanned = await get('/email/c/' + code + '/1', 'Mozilla/5.0 (compatible; Barracuda link scan)');
+  assert.equal(scanned.status, 200, 'a scanner gets the page, not a redirect');
+  assert.equal(woken.length, start, '...and answers nothing');
+  await aged(code);
+  var yes = await get('/email/c/' + code + '/0');
+  assert.equal(yes.status, 200);
+  assert.match(await yes.text(), /Thank you[\s\S]*Your answer: <strong>Approve<\/strong>/);
+  assert.equal(woken.length, start + 1);
+  assert.deepEqual([woken[start].key, woken[start].output.answer, woken[start].output.clicked, woken[start].output.url], ['run-key-answer', 'Approve', true, undefined]);
+  var again = await get('/email/c/' + code + '/1');
+  assert.match(await again.text(), /Already answered/, 'a second click, even on the other button, says so');
+  assert.equal(woken.length, start + 1, '...and wakes nothing');
+});
+
 test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
   if (skip) return t.skip(skip);
   var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'bo@example.com' }).first()).code;
