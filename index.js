@@ -286,6 +286,10 @@ async function renderTemplate(name, variables, opts) {
  * @param {object} [opts.answers]  { first, second, third? }: Answer buttons
  *   added at the end when the design has none (an approval's Approve / Reject)
  * @param {string} [opts.subjectPrefix]  words before the subject ("Urgent:")
+ * @param {string} [opts.sendKey]  which campaign step sent it ("<campaignRunId>_<stepKey>"):
+ *   each copy recorded under it, read back by results(sendKey)
+ * @param {*} [opts.who]  whose copy it is (a customer id): one value, a list in
+ *   recipients' order, or { address: value }
  * @param {string} [opts.resumeKey]   a workflow run waiting on this mail,
  *   woken by the first real open — or click, with opts.waitFor: 'click'
  *   (the default for a run, as opens are not reliable)
@@ -330,7 +334,8 @@ async function messagesFor(name, to, variables, opts) {
     throw lone;
   }
   if (asksAnswer) opts = Object.assign({}, opts, { waitFor: 'click' });
-  var perCopy = Boolean(opts.track || opts.marketing || opts.resumeKey);
+  // A campaign step's copies are each recorded (sendKey), so they are one each too.
+  var perCopy = Boolean(opts.track || opts.marketing || opts.resumeKey || opts.sendKey);
   // A TABLE OF ROWS that attaches the rest: the files each copy carries, the
   // same for every copy (the rows are the send's, not a recipient's). The
   // sender writes and attaches them (@xeplr/actions email-send).
@@ -371,7 +376,8 @@ async function messagesFor(name, to, variables, opts) {
   for (var i = 0; i < recipients.length; i++) {
     var started = await tracking.startSend({
       to: recipients[i], templateName: tpl.name, mtId1: opts.mtId1, mtId2: opts.mtId2,
-      track: opts.track, marketing: opts.marketing, resumeKey: opts.resumeKey, waitFor: opts.waitFor
+      track: opts.track, marketing: opts.marketing, resumeKey: opts.resumeKey, waitFor: opts.waitFor,
+      sendKey: opts.sendKey, who: whoFor(opts, recipients[i], i)
     });
     var links = [];
     var vars = Object.assign({}, variables);
@@ -396,6 +402,15 @@ async function messagesFor(name, to, variables, opts) {
     });
   }
   return { messages: messages, skipped: skipped, files: files };
+}
+
+/** Whose copy this is: opts.who (one value, or { address: value }, or a list in recipients' order). */
+function whoFor(opts, recipient, i) {
+  var w = opts && opts.who;
+  if (w === undefined || w === null) return null;
+  if (Array.isArray(w)) return w[i] === undefined ? null : w[i];
+  if (typeof w === 'object') return w[recipient] !== undefined ? w[recipient] : (w[String(recipient).toLowerCase()] !== undefined ? w[String(recipient).toLowerCase()] : null);
+  return w;
 }
 
 /** opts.subjectPrefix ("Urgent:") before the subject, once. */
@@ -446,6 +461,11 @@ function trackingRouter() {
 }
 
 /** One copy's state by its code: opened / clicked / unsubscribed, and the automatic events beside them. */
+/** A campaign step's results (lib/tracking.js results): one row per copy, people only. */
+function sendResults(sendKey, mt) {
+  return require('./lib/tracking').results(sendKey, mt);
+}
+
 function trackingStatus(code) {
   return require('./lib/tracking').status(code);
 }
@@ -468,6 +488,7 @@ module.exports = {
   tracking,
   trackingRouter,
   trackingStatus,
+  sendResults,
   templatesReady,
   init,
   configureFromEnv,
