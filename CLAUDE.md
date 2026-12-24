@@ -17,7 +17,7 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - `lib/db.js` → `ready()` (ensureDatabase + `sqlMigrator.up` with `migrationsFor('email')` + `getConnection(bind:false)`), `model()`, `dbName()` (`EMAIL_DB_NAME`, no default)
 - `lib/designed.js` — `load()` = `import('@xeplr/ui-factory/model')` (emailHtml, fillEmail, validateEmail, emailValues, emailWarnings), `isDocument()`
 - `lib/tracking.js` — `configure({ publicUrl, resume })`, `startSend()` (row BEFORE the mail goes), `saveLinks()`, `unsubscribed()`, `record()` (+ `automatic()` heuristics, `wake()` once), `unsubscribe()`, `status()`, `totals()`
-- `lib/trackingRouter.js` — PUBLIC `GET /email/o/:code` (gif), `GET /email/c/:code/:n` (302), `GET|POST /email/u/:code` (GET only asks)
+- `lib/trackingRouter.js` — PUBLIC `GET /email/o/:code` (gif), `GET /email/c/:code/:n` (302; an answer link: its page), `POST /email/c/:code/:n` (an answer's Send), `GET|POST /email/u/:code` (GET only asks)
 - `lib/templates.js` — `render()` → `get()` by owner → `renderRow()` (designed: `fillEmail(emailHtml(doc))`; hand-written: `substitute`), `prepare()` (save: validate a design, derive subject/html/variables; warnings for hand HTML), `substitute()`, `tokensIn()`, `describeVariables()`, `list/get/save/remove` (mtId1/mtId2 resolution, soft delete), `byId()`, `relation(row, owner)` → own / broader / other
 - `lib/templatesRouter.js` — Express: `GET /email-templates[/:name]`, `POST /email-templates/save|delete` (`requireApi` → each route checks its `templatesApi` name; an id is checked against `owner(req)`: own → patched, broader → copied as the caller's own, other → 404; delete own only), `POST /email-templates/:name/preview`; gate = `config.auth`
 - `lib/templatesCatalog.js` — `API` (= `templatesApi`) and `catalog` (= `templatesCatalog`, groups `emails:view|edit`, menu 'Email templates'); `migrations-auth/email_0001_templates_access.sql` (= `authMigrationsDir`) its rows + Super Admin/CompanyAdmin/Admin mappings
@@ -31,7 +31,7 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - Public: browser `embed.js` → `GET /token/:key` → `POST /send/:key` → limits → honeypot → token → `checkSubmission()` → captcha → `composeMail()` → `send(form.to, …)`.
 - Template: `sendTemplate(name, to, vars, opts)` → `messagesFor()` → plain: one `renderRow()`; tracked/marketing/resume: per recipient `tracking.startSend()` → `renderRow(…, { link, pixel })` → `saveLinks()` → `send(…, { text, headers })`.
 - Tracking: `/email/c/:code/:n` → `tracking.record('click')` → event (automatic?) → `clickedAt` → `wake()` → host's `resume(key, output)` → 302.
-- Answer buttons (`answer:<words>` links, ui-factory `answers` block): `messagesFor` refuses them without `resumeKey` (`EMAIL_ANSWERS_NEED_WAIT`), forces `waitFor: 'click'`, counts them in `link()`; a click → `tracking.answerOfLink()` → `wake()` resumes with `{ answer }` → the router answers a Thank you / Already answered page, no redirect.
+- Answer buttons (`answer:<words>` links, ui-factory `answers` block): `messagesFor` refuses them without `resumeKey` (`EMAIL_ANSWERS_NEED_WAIT`), forces `waitFor: 'click'`, counts them in `link()`; a click → its page (`answerForm`: answer, comment, Send), no wake; Send = `POST /email/c/:code/:n` → `tracking.answer()` → host's `resume(key, { answer, comment })` once (a 4xx refusal → the form again, given back; `RESUME_KEY_INVALID` → Already answered).
 
 ## To change X, edit Y
 - Provider settings / env → `@xeplr/utils` `emailConfigFromEnv` (required list here: `providerRequiredEnv` in `index.js`)

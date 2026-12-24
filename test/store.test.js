@@ -255,14 +255,39 @@ test('Answer buttons: each a counted link; a real click wakes the run with its a
   assert.equal(scanned.status, 200, 'a scanner gets the page, not a redirect');
   assert.equal(woken.length, start, '...and answers nothing');
   await aged(code);
-  var yes = await get('/email/c/' + code + '/0');
-  assert.equal(yes.status, 200);
-  assert.match(await yes.text(), /Thank you[\s\S]*Your answer: <strong>Approve<\/strong>/);
-  assert.equal(woken.length, start + 1);
-  assert.deepEqual([woken[start].key, woken[start].output.answer, woken[start].output.clicked, woken[start].output.url], ['run-key-answer', 'Approve', true, undefined]);
-  var again = await get('/email/c/' + code + '/1');
-  assert.match(await again.text(), /Already answered/, 'a second click, even on the other button, says so');
-  assert.equal(woken.length, start + 1, '...and wakes nothing');
+  var opened = await get('/email/c/' + code + '/0');
+  assert.equal(opened.status, 200);
+  var html = await opened.text();
+  assert.match(html, /Your answer: Approve[\s\S]*<form method="post">[\s\S]*name="comment"[\s\S]*Send/, 'a person\'s click opens the answer, a comment box and Send');
+  assert.equal(woken.length, start, '...and opening it answers nothing: only Send does');
+  assert.ok((await sendRow(code)).clickedAt, '...though it counts as a click');
+
+  var postAnswer = function(n, comment) {
+    return fetch(base + '/email/c/' + code + '/' + n, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': BROWSER }, body: 'comment=' + encodeURIComponent(comment) });
+  };
+  // The run refuses a rejection with no reason: said on the page, nothing used up.
+  email.tracking({ resume: function(key, output) {
+    if (output.answer === 'Send back' && !output.comment) throw Object.assign(new Error('Say why it is rejected.'), { status: 400, code: 'REASON_REQUIRED' });
+    woken.push({ key: key, output: output });
+  } });
+  try {
+    var noReason = await postAnswer(1, '');
+    assert.equal(noReason.status, 400);
+    assert.match(await noReason.text(), /Your answer: Send back[\s\S]*Say why it is rejected/, 'the run\'s refusal, on the page, the form again');
+    assert.equal((await sendRow(code)).resumedAt, null, '...and given back, so it can be sent again');
+    var sent = await postAnswer(1, 'Quantity is wrong');
+    assert.equal(sent.status, 200);
+    assert.match(await sent.text(), /Thank you/);
+    assert.equal(woken.length, start + 1);
+    assert.deepEqual([woken[start].key, woken[start].output.answer, woken[start].output.comment], ['run-key-answer', 'Send back', 'Quantity is wrong']);
+    var twice = await postAnswer(0, 'changed my mind');
+    assert.match(await twice.text(), /Already answered/, 'a second Send, even on the other button, says so');
+    assert.match(await (await get('/email/c/' + code + '/0')).text(), /Already answered/, '...and so does opening a button again');
+    assert.equal(woken.length, start + 1, '...and nothing more is woken');
+    assert.equal((await fetch(base + '/email/c/' + code + '/9', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'comment=x' })).status, 404, 'a link it never had');
+  } finally {
+    email.tracking({ resume: function(key, output) { woken.push({ key: key, output: output }); } });
+  }
 });
 
 test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
