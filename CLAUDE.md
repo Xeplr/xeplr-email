@@ -8,7 +8,7 @@ template store (`email_templates`) — designed emails (`@xeplr/ui-factory` docu
 The provider code itself lives in `@xeplr/utils`, not here.
 
 ## Where things are
-- `index.js` — `init()`, `configureFromEnv()`, `send(…, extra)` (queue or direct), `messagesFor()` (each recipient's copy: tracking, marketing/unsubscribe, resumeKey), `sendTemplate()`, `tracking()`, `trackingRouter()`, `trackingStatus()`, `start()` (internal HTTP, base-apis `createHttpServer`), `startPublic()`, `initTemplates()`, `templatesRouter()`, `renderTemplate()`, `sendTemplate()`, `requiredEnv` (getter, per `EMAIL_PROVIDER`), `templatesRequiredEnv`
+- `index.js` — `init()`, `configureFromEnv()`, `send(…, extra)` (queue or direct), `messagesFor()` (each recipient's copy: tracking, marketing/unsubscribe, resumeKey; `answers` = Answer buttons added when the design has none, `subjectPrefix`/`withPrefix`), `sendTemplate()`, `tracking()`, `trackingRouter()`, `trackingStatus()`, `start()` (internal HTTP, base-apis `createHttpServer`), `startPublic()`, `initTemplates()`, `templatesRouter()`, `renderTemplate()`, `sendTemplate()`, `requiredEnv` (getter, per `EMAIL_PROVIDER`), `templatesRequiredEnv`
 - `lib/emailHandler.js` — internal plain-http handler: `GET /`, `POST /internal/send` (no auth by design)
 - `lib/controlling.js` — `allow` body rules for `/internal/send`: `compileRules()`, `check()` (403 naming the field), `fromEnv()` (`EMAIL_ALLOW`)
 - `lib/public/handler.js` → `createPublicHandler()` — `/public/v1/forms|token|send/:key`, `/embed*.js`, `/health`; `clientIp()`, `parseSubmission()`, `verifyTurnstile()`
