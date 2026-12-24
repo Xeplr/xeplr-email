@@ -309,6 +309,32 @@ test('an approval\'s email: Answer buttons added when the design has none, its o
     function(e) { return e.code === 'EMAIL_ANSWERS_NEED_WAIT'; }, 'added Answer buttons still need a run waiting');
 });
 
+test('a campaign step\'s results: each copy under its sendKey and whose it is; people only; the answer kept', async function(t) {
+  if (skip) return t.skip(skip);
+  var key = 'run_camp1_mail1';
+  var r = await email.sendTemplate('Approve order', ['hal@example.com', 'ida@example.com', 'joe@example.com'], { orderNo: 'PO-1' },
+    { mtId1: 'acme', mtId2: 'w1', resumeKey: 'camp-wait', sendKey: key, who: ['cust1', 'cust2', 'cust3'] });
+  var other = await email.sendTemplate('Approve order', ['hal@example.com'], { orderNo: 'PO-2' },
+    { mtId1: 'acme', resumeKey: 'camp2-wait', sendKey: 'run_camp2_mail1', who: { 'hal@example.com': 'cust1' } });
+  var c1 = r.codes['hal@example.com'], c2 = r.codes['ida@example.com'];
+  await aged(c1); await aged(c2);
+  await get('/email/o/' + c2);
+  await fetch(base + '/email/c/' + c1 + '/0', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': BROWSER }, body: 'comment=' + encodeURIComponent('Looks good') });
+  await get('/email/c/' + r.codes['joe@example.com'] + '/0', 'Mozilla/5.0 (compatible; Barracuda link scan)');
+  var res = await email.sendResults(key, { mtId1: 'acme' });
+  assert.deepEqual(res.map(function(x) { return x.who; }), ['cust1', 'cust2', 'cust3'], 'one row per copy, in the order sent, whose it is');
+  var by = {}; res.forEach(function(x) { by[x.who] = x; });
+  assert.ok(by.cust1.clicked && by.cust1.opened && by.cust1.answer === 'Approve' && by.cust1.comment === 'Looks good', 'answered: clicked, the answer and its comment kept');
+  assert.ok(by.cust2.opened && !by.cust2.clicked && by.cust2.answer === null, 'opened only');
+  assert.ok(!by.cust3.opened && !by.cust3.clicked, 'a scanner\'s click is no one\'s');
+  assert.equal(res[0].email, 'hal@example.com');
+  assert.equal((await email.sendResults('run_camp2_mail1', { mtId1: 'acme' })).length, 1, 'another campaign\'s copy to the same person is its own');
+  assert.equal((await email.sendResults(key, { mtId1: 'other-co' })).length, 0, 'another company finds nothing under the same key');
+  assert.equal((await email.sendResults(key, { mtId1: 'acme', mtId2: 'w9' })).length, 0, '...nor another workspace');
+  assert.deepEqual(await email.sendResults(null, { mtId1: 'acme' }), []);
+  assert.ok(other.codes['hal@example.com']);
+});
+
 test('unsubscribe: the page asks, the button does it, and the next marketing mail skips them', async function(t) {
   if (skip) return t.skip(skip);
   var code = (await require('../lib/db').model().knex()('email_sends').where({ recipient: 'bo@example.com' }).first()).code;
