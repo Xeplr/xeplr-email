@@ -48,7 +48,8 @@ The provider code itself lives in `@xeplr/utils`, not here.
 - Template bodies use `{{name}}`; single `{x}` is left alone because `@xeplr/schema-handler` resolves `{…}` in workflow inputs first.
 - `EMAIL_DB_NAME` is required, one store per app (`xeplr_bi_email`); sending never needs a DB. `initTemplates()` doc comment still says "fixed at xeplr_email" — `lib/db.js` is the truth.
 - `lib/db.js` binds ONLY `EmailTemplate` (`EmailTemplate.knex(conn)`): `@xeplr/db` `bindModels` sets Objection's base `Model` and re-pointed the host's models (tested). It calls `resolveConfig('email', …)` itself before migrating.
-- Tracking needs `tracking({ publicUrl })`; refused before any row is written otherwise. GET on `/email/u` never unsubscribes (scanners). A design with `{{unsubscribeLink}}` is always marketing.
+- A design with `track: true` (the designer's "Track opens and clicks", ui-factory `emailTracked`) is tracked on every send: `messagesFor` turns `opts.track` on; a sender's `track: false` never turns it off. No public address → that send goes untracked, said once (`_untrackedSaid`), not refused.
+- Tracking needs `tracking({ publicUrl })`; an asked-for `track: true` is refused before any row is written otherwise (`tracking.configured()`). GET on `/email/u` never unsubscribes (scanners). A design with `{{unsubscribeLink}}` is always marketing.
 - Values in a DESIGNED template are text only (fillEmail after rendering); a hand-written one substitutes raw, as before.
 - Never point a website at `start()`; `startPublic()` binds `127.0.0.1` by default, and `trustProxy` only behind nginx.
 - `EMAIL_PUBLIC_TOKEN_SECRET` unset → new secret per start (tokens die on restart). Throttle is in-memory, per process.
