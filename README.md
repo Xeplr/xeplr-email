@@ -419,8 +419,19 @@ Without `requireApi`, a host lists these in its own `apis` catalog (its `migrati
 
 ## Tracking
 
-Opens, clicks and unsubscribes, **for a send that asks for it** — off
-otherwise. Only designed templates: their links are known.
+Opens, clicks and unsubscribes, **for a send that asks for it** or **an email
+designed with "Track opens and clicks" on**, and off otherwise. Only designed templates
+are tracked, because only their links are known.
+
+- **Tracked by its design:** the email designer's "Track opens and clicks"
+  switch (`track: true` in the design, `@xeplr/ui-factory` 1.51) is **on for a
+  new email**. Every send of that email is then tracked, from any step, with
+  nothing to set there. A sender can add tracking (`track: true`) but cannot
+  switch it off (`track: false` changes nothing). An email designed before the
+  switch is not tracked until someone turns it on.
+- On an app that never called `tracking({ publicUrl })`, an email tracked by
+  its design is sent **untracked**, and the log says so once, rather than every mail being
+  refused. Asking with `track: true` there is still refused.
 
 ```js
 email.tracking({ publicUrl: 'https://app.example.com',            // where this app is reached from outside

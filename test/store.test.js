@@ -127,7 +127,7 @@ test('a Table of rows that attaches the rest: messagesFor hands the sender the f
   if (skip) return t.skip(skip);
   var m = await import('@xeplr/ui-factory/model');
   if (typeof m.emailRowFiles !== 'function') return t.skip('needs @xeplr/ui-factory with emailRowFiles');
-  var doc = m.createEmail({ id: 'orders', name: 'Orders', subject: 'Your orders' });
+  var doc = m.setEmailProperty(m.createEmail({ id: 'orders', name: 'Orders', subject: 'Your orders' }), 'track', false);   // about the rows, not tracking
   var r = m.addBlock(doc, 'rows');
   doc = m.setBlockProps(r.doc, r.id, { source: 'orders', max: 1, rest: 'csv', columns: [{ key: 'no', label: 'Order' }] });
   await require('../lib/templates').save({ name: 'Orders list', document: doc });
@@ -408,6 +408,43 @@ test('refused before anything is sent: marketing without an unsubscribe link, tr
   assert.equal(smtp.messages.length, before + 1, 'untracked: one message for everyone, as before');
   assert.doesNotMatch(bodyOf(smtp.messages[before]), /\/email\/(o|c)\//);
   assert.deepEqual(plain.codes, {});
+});
+
+test('a design with "Track opens and clicks" on: every send tracked with nothing asked; a sender cannot turn it off; no public address sends it untracked', async function(t) {
+  if (skip) return t.skip(skip);
+  var doc = Object.assign(designedEmail(false), { track: true });
+  await require('../lib/templates').save({ name: 'Tracked by design', document: doc });
+  var vars = { firstName: 'Ann', shopLink: 'https://shop.example/' };
+  var r = await email.sendTemplate('Tracked by design', ['ann@example.com', 'bo@example.com'], vars, { mtId1: 'acme' });
+  var code = r.codes['ann@example.com'];
+  assert.ok(code && r.codes['bo@example.com'] && code !== r.codes['bo@example.com'], 'one copy each, its own code');
+  var row = await sendRow(code);
+  assert.equal(row.tracked, true);
+  assert.equal(row.recipient, 'ann@example.com');
+  var body = bodyOf(smtp.messages[smtp.messages.length - 2]);
+  assert.match(body, new RegExp('href="' + base + '/email/c/' + code + '/0"'), 'the link is counted');
+  assert.ok(body.includes('/email/o/' + code + '" width="1"'), 'the picture for opens');   // the address itself: SMTP may double a dot at a line's start
+  await aged(code);
+  var click = await get('/email/c/' + code + '/0');
+  assert.equal(click.status, 302);
+  assert.ok((await sendRow(code)).clickedAt, 'the click is recorded');
+
+  var off = await email.sendTemplate('Tracked by design', ['cy@example.com'], vars, { track: false });
+  assert.equal((await sendRow(off.codes['cy@example.com'])).tracked, true, 'track: false from a sender does not turn it off');
+
+  email.tracking({ publicUrl: '' });
+  var warn = console.warn, said = [];
+  console.warn = function(m) { said.push(m); };
+  try {
+    var before = smtp.messages.length;
+    var plain = await email.sendTemplate('Tracked by design', ['dee@example.com'], vars);
+    await email.sendTemplate('Tracked by design', ['dee@example.com'], vars);
+    assert.deepEqual(plain.codes, {}, 'no public address: sent untracked');
+    assert.equal(smtp.messages.length, before + 2);
+    assert.doesNotMatch(bodyOf(smtp.messages[before]), /\/email\/(o|c)\//);
+    assert.equal(said.length, 1, 'said once in the log');
+    assert.match(said[0], /"Tracked by design" is set to be tracked/);
+  } finally { console.warn = warn; email.tracking({ publicUrl: base }); }
 });
 
 test('the template routes: save a design, list it, and its totals', async function(t) {

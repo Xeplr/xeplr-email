@@ -266,6 +266,9 @@ async function renderTemplate(name, variables, opts) {
   return _templates.render(name, variables, opts);
 }
 
+// Said once per process: a design set to be tracked, on an app without tracking.
+var _untrackedSaid = false;
+
 /**
  * Each recipient's own copy of a stored template, ready to hand to any sender
  * (this package's send(), or a step's own SMTP connection):
@@ -275,7 +278,8 @@ async function renderTemplate(name, variables, opts) {
  *
  * @param {object} [opts]
  * @param {boolean} [opts.track]      count opens and clicks — a designed
- *   template only (its links are known); off unless asked for
+ *   template only (its links are known). On by itself when the design's
+ *   "Track opens and clicks" is on (track: true); false never turns that off
  * @param {boolean} [opts.marketing]  a marketing mail (always so for a design
  *   that carries {{unsubscribeLink}}): whoever unsubscribed
  *   from this company's marketing mail is skipped, and each copy gets its
@@ -341,6 +345,18 @@ async function messagesFor(name, to, variables, opts) {
     throw lone;
   }
   if (asksAnswer) opts = Object.assign({}, opts, { waitFor: 'click' });
+  // TRACKED BY ITS DESIGN — the designer's "Track opens and clicks" (on for a
+  // new email, @xeplr/ui-factory 1.51): every send of it counts opens and
+  // clicks, from any step, with nothing to set there. A sender can add
+  // tracking, never take it away. An app with no public address for tracking
+  // sends it untracked (said once in the log) instead of refusing every mail.
+  if (!opts.track && m0 && typeof m0.emailTracked === 'function' && m0.emailTracked(tpl.document)) {
+    if (require('./lib/tracking').configured()) opts = Object.assign({}, opts, { track: true });
+    else if (!_untrackedSaid) {
+      _untrackedSaid = true;
+      console.warn('[email] "' + name + '" is set to be tracked, but tracking has no public address (tracking({ publicUrl })): sent untracked.');
+    }
+  }
   // A campaign step's copies are each recorded (sendKey), so they are one each too.
   var perCopy = Boolean(opts.track || opts.marketing || opts.resumeKey || opts.sendKey);
   // A TABLE OF ROWS that attaches the rest: the files each copy carries, the
