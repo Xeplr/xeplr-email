@@ -1,6 +1,6 @@
 {
   "name": "@xeplr/email",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Email for xeplr apps — SMTP, AWS SES, Azure or Brevo, sent in-process or over HTTP, with an optional queue and a template store",
   "main": "index.js",
   "files": [
